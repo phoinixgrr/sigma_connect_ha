@@ -52,6 +52,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 DESIRED_STATE = {"arm": "Armed", "disarm": "Disarmed", "stay": "Armed Perimeter"}
 WEB_AFTER_TCP_ATTEMPTS = 3
+KNOWN_STATE_BYTES = {0x00: "Disarmed", 0x08: "Armed", 0x0A: "Armed Perimeter"}
 WEB_AFTER_TCP_DELAY = 1.0  # seconds; doubled, tripled on the retries
 
 _LOGGER = logging.getLogger(__name__)
@@ -147,7 +148,9 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._web = None                 # last web reading, in coordinator format
         self._web_at = float("-inf")
         self._last_check = float("-inf")
-        self._tcp_states = {}            # state byte -> status, as confirmed on the web interface
+        # State byte -> status. Seeded with the values confirmed on firmware 12.0; the web
+        # interface re-checks them every minute and confirms any new value.
+        self._tcp_states = dict(KNOWN_STATE_BYTES)
         self._tcp_sent = False
         self._tcp_logged = False
         self._stopped = False
@@ -403,9 +406,11 @@ class SigmaCoordinator(DataUpdateCoordinator):
             self.hass.loop.call_soon_threadsafe(self.lock.release)
 
     def _tcp_action(self, action):
+        # Commands never wait for the web interface: an unconfirmed state byte is read with
+        # the best guess here and checked on the web by the next poll.
         desired = DESIRED_STATE[action]
         status = self._tcp_status()
-        if self._confirmed_state(status) == desired:
+        if self._action_state(status) == desired:
             _LOGGER.info("[ACTION] Alarm already in desired state (%s)", desired)
             self._publish(status)
             return True
@@ -414,7 +419,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         status = self.tcp.command(action)
         deadline = time.monotonic() + TCP_ACTION_TIMEOUT
         while True:
-            if self._confirmed_state(status) == desired:
+            if self._action_state(status) == desired:
                 _LOGGER.info("[ACTION SUCCESS] '%s' reached %s over TCP", action, desired)
                 self._publish(status)
                 return True
@@ -424,16 +429,13 @@ class SigmaCoordinator(DataUpdateCoordinator):
                     action, desired, TCP_ACTION_TIMEOUT, status.part_byte(1),
                 )
                 return False
-            time.sleep(0.5)
+            time.sleep(0.2)
             status = self._tcp_status()
 
-    def _confirmed_state(self, status):
-        """State of a TCP reading; an unknown byte is checked on the web interface once."""
+    def _action_state(self, status):
         if status.part_byte(1) not in self._tcp_states:
-            status = self._check_web(status)
-            if status.part_byte(1) not in self._tcp_states:
-                return None
-        return self._tcp_states[status.part_byte(1)]
+            self._last_check = float("-inf")  # let the next poll check it on the web
+        return self._tcp_state(status)
 
     def _publish(self, status):
         data = self._tcp_data(status)
