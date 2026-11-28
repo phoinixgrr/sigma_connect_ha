@@ -384,6 +384,35 @@ async def test_unloaded_instance_never_reconnects(sim_panel, sim_tcp_factory, no
     assert _web_reads(sim_panel) == []
 
 
+async def test_failed_tcp_poll_is_not_retried_inside_the_poll(sim_panel, sim_tcp_factory, monkeypatch):
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    calls = []
+
+    def failing(partition=1):
+        calls.append(1)
+        raise TcpError("timed out")
+
+    monkeypatch.setattr(sim.coordinator.tcp, "status", failing)
+    await sim.refresh()  # keeps the last data
+    assert calls == [1]
+    assert sim.coordinator._consecutive_failures == 1
+
+
+async def test_panel_saying_already_armed_counts_as_done(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel, state_bytes={DISARMED: 0x00, ARMED: 0x08, PERIMETER: 0x0A})
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    sim_panel.set_state("1", ARMED)  # armed at the keypad since the last poll
+    tcp.refuse_commands = "Partition is armed"
+
+    await sim.alarm.async_alarm_arm_away()
+    await sim.settle()
+    assert tcp.commands == ["arm=1"]
+    assert sim.alarm.alarm_state.value == "armed_away"
+
+
 async def test_command_while_tcp_is_down_is_an_error(sim_panel, sim_tcp_factory):
     tcp = sim_tcp_factory(sim_panel)
     sim = await start_integration(sim_panel, tcp=tcp)

@@ -249,7 +249,8 @@ class SigmaTcpClient:
 
     def status(self, partition: int = 1) -> TcpStatus:
         """Select ``partition`` and read its status, reconnecting if needed."""
-        if self._sock is None:
+        reused = self._sock is not None
+        if not reused:
             self.connect()
 
         def read():
@@ -261,7 +262,16 @@ class SigmaTcpClient:
                 )
             return result
 
-        return self._run(read)
+        try:
+            return self._run(read)
+        except (TcpAuthError, TcpPartitionError, TcpCommandRefused):
+            raise
+        except TcpError:
+            if not reused:
+                raise
+            # An old connection was closed (someone opened the web interface): reconnect once.
+            self.connect()
+            return self._run(read)
 
     def command(self, action: str, partition: int = 1) -> TcpStatus:
         """Send arm, stay or disarm once. The caller verifies the result."""

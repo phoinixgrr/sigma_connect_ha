@@ -195,16 +195,19 @@ class SigmaCoordinator(DataUpdateCoordinator):
 
     def _retry_with_backoff(self):
         last = None
-        for i in range(1, self.max_total_attempts + 1):
+        # Over TCP the next poll is the retry: one attempt, no backoff. The web interface
+        # (and the first web read before TCP) keeps its retries.
+        attempts = 1 if self.tcp is not None and self._web is not None else self.max_total_attempts
+        for i in range(1, attempts + 1):
             try:
-                _LOGGER.debug("Fetch attempt %d/%d", i, self.max_total_attempts)
+                _LOGGER.debug("Fetch attempt %d/%d", i, attempts)
                 return self._fetch()
             except Exception as ex:
                 last = ex
                 _LOGGER.warning("Attempt %d failed: %s", i, ex)
                 if self._tcp_blocked or self._stopped:
                     break  # retrying cannot help, and must not reach the panel
-                if i < self.max_total_attempts:
+                if i < attempts:
                     time.sleep(sigma_client.RETRY_BACKOFF_FACTOR * (2 ** (i - 1)))
         raise UpdateFailed(f"All fetch attempts failed: {last}")
 
@@ -406,14 +409,21 @@ class SigmaCoordinator(DataUpdateCoordinator):
 
     def _tcp_action(self, action):
         desired = DESIRED_STATE[action]
-        status = self._tcp_status()
-        if self._tcp_state(status) == desired:
+        # The last poll is at most one poll old: no extra status read before the command.
+        if (self._last_data or {}).get("status") == desired:
             _LOGGER.info("[ACTION] Alarm already in desired state (%s)", desired)
-            self._publish(status)
             return True
+        if not self.tcp.connected:
+            self._tcp_status()  # connect first: a failure here means nothing was sent
         self._tcp_sent = True
         _LOGGER.debug("[ACTION] Sending '%s' over TCP", action)
-        status = self.tcp.command(action)
+        try:
+            status = self.tcp.command(action)
+        except TcpCommandRefused as err:
+            # "is armed" / "is disarmed": the state changed since the last poll.
+            if not any(text in str(err).casefold() for text in ("is armed", "is disarmed")):
+                raise
+            status = self._tcp_status()
         deadline = time.monotonic() + TCP_ACTION_TIMEOUT
         while True:
             if self._tcp_state(status) == desired:
