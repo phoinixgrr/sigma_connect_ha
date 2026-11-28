@@ -283,3 +283,28 @@ def sim_panel_factory(monkeypatch):
 def sim_panel(sim_panel_factory):
     """A single-partition simulated panel (classic Ixion, PIN 1234)."""
     return sim_panel_factory()
+
+
+@pytest.fixture(autouse=True)
+def _native_tcp_off_by_default(monkeypatch):
+    """Tests use the web interface unless they turn TCP on (use_tcp=True)."""
+    from custom_components.sigma_connect_ha import coordinator
+
+    monkeypatch.setattr(coordinator, "DEFAULT_USE_TCP", False)
+
+
+@pytest.fixture
+def sim_tcp_factory():
+    """Start FakeTcpPanels for FakePanels; stopped after the test."""
+    from tests.simulator.tcp_panel import FakeTcpPanel
+
+    started = []
+
+    def make(panel, **kwargs):
+        tcp = FakeTcpPanel(panel, **kwargs).start()
+        started.append(tcp)
+        return tcp
+
+    yield make
+    for tcp in started:
+        tcp.stop()

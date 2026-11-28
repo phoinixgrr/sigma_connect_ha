@@ -150,6 +150,7 @@ class FakePanel:
         self.fail_requests: dict[str, int] = {}  # path -> number of HTTP 500 answers
         self.command_started = threading.Event()
         self._hold: threading.Event | None = None
+        self.login_hooks: list = []
 
         self._lock = threading.RLock()
         self._tokens: set[str] = set()
@@ -318,6 +319,8 @@ class FakePanel:
                 if form.get("username") == self.username and self._verify(form, [self.password]):
                     # One session at a time: a new login ends the previous one.
                     self._sessions.clear()
+                    for hook in self.login_hooks:  # also ends a TCP session (tcp_panel.py)
+                        hook()
                     sid = secrets.token_hex(8)
                     self._sessions[sid] = _Session(created=time.monotonic())
                     return 200, self._page("Welcome"), f"SID={sid}; Path=/"

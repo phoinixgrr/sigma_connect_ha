@@ -1,0 +1,285 @@
+"""Native TCP (port 5052): protocol parsing, the client, and the drop-in behaviour."""
+import socket
+
+import pytest
+from homeassistant.exceptions import HomeAssistantError
+
+from custom_components.sigma_connect_ha import coordinator as coordinator_module
+from custom_components.sigma_connect_ha.tcp_client import (
+    SigmaTcpClient,
+    TcpAuthError,
+    TcpError,
+    TcpPartitionError,
+    parse_status,
+)
+from tests.simulator.integration import start_integration
+from tests.simulator.panel import ARMED, DISARMED, PERIMETER
+
+# Captured on the real test panel (Ixion, firmware 12.0, one partition in use).
+LIVE_BLOCK = [
+    "PARMASK=03",
+    "PART=   00,00,00,00",
+    "MASK=   00,00,00,00,00,00,00,00,7F,7F",
+    "ZONES=  00,00,00,00,00,00,00,00,2E,20",
+    "BYPASS= 00,00,00,00,00,00,00,00,00,00",
+    "Partition: 1",
+    "PGMMASK= 00", "PGM= 00", "TEMPMSK= 00", "TEMP= 00", "THERMSK= 00", "THERM= 00",
+]
+
+
+def _web_requests(panel):
+    return [path for _, path in panel.requests]
+
+
+# ---------------------------------------------------------------------- protocol
+
+
+def test_parse_live_status_block():
+    status = parse_status(LIVE_BLOCK)
+    assert status.partition == 1
+    assert status.partitions == (1, 2)
+    assert status.part_byte(1) == 0x00
+    assert sorted(status.zones) == [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15]
+    assert sorted(n for n, z in status.zones.items() if z.open) == [6, 10, 11, 12, 14]
+    assert not any(z.bypassed for z in status.zones.values())
+
+
+def test_parse_rejects_incomplete_block():
+    with pytest.raises(TcpError):
+        parse_status(["PARMASK=03", "THERM= 00"])
+
+
+@pytest.mark.parametrize("pin, usable", [("1234", True), ("", False), (None, False),
+                                         ("12a4", False), ("１２３４", False)])
+def test_only_numeric_pins_are_used(pin, usable):
+    assert SigmaTcpClient.pin_usable(pin) is usable
+
+
+# ---------------------------------------------------------------------- client
+
+
+def test_client_reads_status_and_firmware(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel, trailing_alarm_line=True)
+    client = SigmaTcpClient(*tcp.address[:1], "1234", port=tcp.address[1])
+    try:
+        status = client.status(1)
+        assert client.firmware == "12.0"
+        assert status.partition == 1
+        assert {n: z.open for n, z in status.zones.items()} == {1: False, 2: True, 3: False}
+        assert status.zones[3].bypassed
+        # A trailing ALARM= line after THERM must not break the next read.
+        assert client.status(1).partition == 1
+    finally:
+        client.close()
+
+
+def test_client_wrong_pin(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel)
+    client = SigmaTcpClient(tcp.address[0], "9999", port=tcp.address[1])
+    with pytest.raises(TcpAuthError):
+        client.status(1)
+    assert not client.connected
+
+
+def test_client_pin_scope(sim_panel_factory, sim_tcp_factory):
+    panel = sim_panel_factory(mode="pin_scoped")
+    tcp = sim_tcp_factory(panel)
+    client = SigmaTcpClient(tcp.address[0], "1234", port=tcp.address[1])
+    try:
+        assert client.status(1).partition == 1
+        with pytest.raises(TcpPartitionError):
+            client.status(2)
+    finally:
+        client.close()
+
+
+# ---------------------------------------------------------------------- drop-in
+
+
+async def test_entities_are_identical_with_tcp(sim_panel_factory, sim_tcp_factory):
+    web_only = await start_integration(sim_panel_factory())
+    await web_only.refresh()
+    panel = sim_panel_factory()
+    with_tcp = await start_integration(panel, tcp=sim_tcp_factory(panel))
+    await with_tcp.refresh()
+    assert with_tcp.coordinator.transport == "tcp"
+    assert web_only.coordinator.transport == "http"
+    assert with_tcp.snapshot() == web_only.snapshot()
+
+
+async def test_polls_over_tcp_without_web_requests(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()  # first TCP poll checks state byte 00 on the web interface once
+    sim_panel.clear_log()
+
+    sim_panel.partitions["1"].zones[0].open = True
+    await sim.refresh()
+    await sim.refresh()
+
+    assert _web_requests(sim_panel) == []
+    assert sim.entity("Sigma Zone 1 - Front Door Status").native_value == "Open"
+    assert sim.entity("Sigma Battery Voltage").native_value == 13.5
+    assert sim.coordinator.update_interval.total_seconds() == 2
+
+
+async def test_custom_interval_is_kept(sim_panel, sim_tcp_factory):
+    sim = await start_integration(sim_panel, tcp=sim_tcp_factory(sim_panel),
+                                  options={"update_interval": 7})
+    await sim.refresh()
+    assert sim.coordinator.transport == "tcp"
+    assert sim.coordinator.update_interval.total_seconds() == 7
+
+
+async def test_unknown_state_byte_is_checked_on_the_web(sim_panel, sim_tcp_factory, monkeypatch):
+    # 0x41 would be guessed as disarmed; the web interface says armed.
+    tcp = sim_tcp_factory(sim_panel, state_bytes={DISARMED: 0x00, ARMED: 0x41, PERIMETER: 0x04})
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    monkeypatch.setattr(coordinator_module, "TCP_STATE_CHECK_GAP", 0)
+
+    sim_panel.set_state("1", ARMED)
+    await sim.refresh()
+    assert sim.alarm.alarm_state.value == "armed_away"
+    assert sim.coordinator._tcp_states == {0x00: "Disarmed", 0x41: "Armed"}
+
+    sim_panel.clear_log()
+    await sim.refresh()  # now known: no web check
+    assert _web_requests(sim_panel) == []
+    assert sim.alarm.alarm_state.value == "armed_away"
+
+
+async def test_battery_is_refreshed_from_the_web(sim_panel, sim_tcp_factory, monkeypatch):
+    sim = await start_integration(sim_panel, tcp=sim_tcp_factory(sim_panel))
+    await sim.refresh()
+    sim_panel.battery_volt = 12.1
+    monkeypatch.setattr(coordinator_module, "TCP_WEB_REFRESH", 0)
+    await sim.refresh()
+    assert sim.entity("Sigma Battery Voltage").native_value == 12.1
+    assert sim.coordinator.transport == "tcp"
+
+
+# ---------------------------------------------------------------------- commands
+
+
+@pytest.mark.parametrize("method, command, expected, state", [
+    ("async_alarm_arm_away", "arm=1", "armed_away", ARMED),
+    ("async_alarm_arm_home", "home=1", "armed_home", PERIMETER),
+])
+async def test_commands_go_over_tcp(sim_panel, sim_tcp_factory, monkeypatch,
+                                    method, command, expected, state):
+    monkeypatch.setattr(coordinator_module, "TCP_STATE_CHECK_GAP", 0)
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+
+    await getattr(sim.alarm, method)()
+    await sim.settle()
+
+    assert tcp.commands == [command]
+    assert sim_panel.commands == []  # nothing sent over the web interface
+    assert sim_panel.state("1") == state
+    assert sim.alarm.alarm_state.value == expected
+
+    await sim.alarm.async_alarm_disarm()
+    await sim.settle()
+    assert tcp.commands == [command, "disarm=1"]
+    assert sim.alarm.alarm_state.value == "disarmed"
+
+
+async def test_already_in_state_sends_nothing(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    await sim.alarm.async_alarm_disarm()
+    await sim.settle()
+    assert tcp.commands == []
+
+
+async def test_refused_command_is_reported_and_sent_once(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    tcp.refuse_commands = "Open zones"
+
+    with pytest.raises(HomeAssistantError, match="Open zones"):
+        await sim.alarm.async_alarm_arm_away()
+    await sim.settle()
+    assert tcp.commands == ["arm=1"]
+    assert sim_panel.commands == []
+    assert sim_panel.state("1") == DISARMED
+
+
+async def test_command_is_never_resent_when_the_outcome_is_unknown(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    tcp.drop_after_command = True
+
+    await sim.alarm.async_alarm_arm_away()
+    await sim.settle()
+    assert tcp.commands == ["arm=1"]
+    assert sim_panel.commands == []  # no second attempt over the web interface either
+    assert sim.alarm.alarm_state.value == "armed_away"  # the refresh afterwards reads it
+
+
+# ---------------------------------------------------------------------- fallback
+
+
+async def test_rejected_tcp_login_falls_back_and_never_retries(sim_panel, sim_tcp_factory, monkeypatch):
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    sim.coordinator.tcp._pin = "9999"
+    monkeypatch.setattr(coordinator_module, "TCP_RETRY_MIN", 0)
+
+    for _ in range(3):
+        await sim.refresh()
+    assert tcp.rejected_logins == 1
+    assert sim.coordinator.tcp is None
+    assert sim.coordinator.transport == "http"
+    assert sim.entity("Sigma Zone 2 - Back Door Status").native_value == "Open"
+
+
+async def test_closed_port_falls_back_to_the_web(sim_panel, monkeypatch):
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    port = closed.getsockname()[1]
+    closed.close()
+
+    sim = await start_integration(sim_panel, options={"use_tcp": True})
+    sim.coordinator.tcp.host, sim.coordinator.tcp.port = "127.0.0.1", port
+    await sim.refresh()
+    assert sim.coordinator.transport == "http"
+    assert sim.coordinator.tcp is not None  # tried again later
+    assert sim.alarm.alarm_state.value == "disarmed"
+
+
+async def test_web_login_elsewhere_reconnects(sim_panel, sim_tcp_factory, monkeypatch):
+    monkeypatch.setattr(coordinator_module, "TCP_RETRY_MIN", 0)
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    logins = tcp.logins
+    tcp.kick()  # someone opened the web interface
+
+    await sim.refresh()  # this poll falls back to the web interface
+    await sim.refresh()  # and TCP takes over again
+    assert sim.coordinator.transport == "tcp"
+    assert tcp.logins > logins
+
+
+async def test_option_off_uses_the_web(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp, options={"use_tcp": False})
+    await sim.refresh()
+    assert sim.coordinator.tcp is None
+    assert tcp.logins == 0
+
+
+async def test_two_pin_entries_stay_on_the_web(sim_panel_factory, sim_tcp_factory):
+    panel = sim_panel_factory(mode="pin_scoped")
+    tcp = sim_tcp_factory(panel)
+    sim = await start_integration(panel, tcp=tcp, options={"partition_2_pin": "5678"})
+    await sim.refresh()
+    assert sim.coordinator.tcp is None
+    assert tcp.logins == 0

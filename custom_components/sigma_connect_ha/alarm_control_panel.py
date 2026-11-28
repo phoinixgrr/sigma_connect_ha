@@ -52,6 +52,18 @@ class SigmaAlarmPanel(CoordinatorEntity, AlarmControlPanelEntity):
         return None
 
     @property
+    def extra_state_attributes(self):
+        """Which connection the integration is using, to help testing native TCP."""
+        transport = getattr(self.coordinator, "transport", None)
+        if transport not in ("tcp", "http"):
+            return None
+        attrs = {"transport": "native TCP" if transport == "tcp" else "web interface"}
+        tcp = getattr(self.coordinator, "tcp", None)
+        if transport == "tcp" and tcp is not None and tcp.firmware:
+            attrs["firmware"] = tcp.firmware
+        return attrs
+
+    @property
     def device_info(self):
         """Attach this entity to the Sigma Alarm device."""
         return {

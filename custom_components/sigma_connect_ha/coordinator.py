@@ -29,10 +29,29 @@ from .const import (
     DEFAULT_MAX_CONSECUTIVE_FAILURES,
     CONF_ENABLE_ANALYTICS,
     DEFAULT_ENABLE_ANALYTICS,
+    CONF_USE_TCP,
+    DEFAULT_USE_TCP,
+    DEFAULT_TCP_UPDATE_INTERVAL,
+    TCP_WEB_REFRESH,
+    TCP_STATE_CHECK_GAP,
+    TCP_RETRY_MIN,
+    TCP_RETRY_MAX,
+    TCP_ACTION_TIMEOUT,
 )
 from . import sigma_client
 from .partition_client import PartitionClient
+from .tcp_client import (
+    SigmaTcpClient,
+    TcpAuthError,
+    TcpCommandRefused,
+    TcpError,
+    TcpPartitionError,
+    decode_part_byte,
+)
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+
+DESIRED_STATE = {"arm": "Armed", "disarm": "Disarmed", "stay": "Armed Perimeter"}
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -119,6 +138,31 @@ class SigmaCoordinator(DataUpdateCoordinator):
             self.partition_ids = ("1", "2")
         self.client._config.update(entry.options)
 
+        # Native TCP, for single-PIN entries. The web interface stays the fallback and
+        # still provides zone names, battery voltage and mains power.
+        self.transport = "http"
+        self.tcp = None
+        self._http_interval = update_interval
+        self._tcp_interval = timedelta(seconds=(
+            DEFAULT_TCP_UPDATE_INTERVAL if interval == DEFAULT_UPDATE_INTERVAL else interval
+        ))
+        self._web = None                 # last web reading, in coordinator format
+        self._web_at = float("-inf")
+        self._last_check = float("-inf")
+        self._tcp_states = {}            # state byte -> status, as confirmed on the web interface
+        self._tcp_retry_at = 0.0
+        self._tcp_backoff = TCP_RETRY_MIN
+        self._tcp_sent = False
+        if not second_pin and opts.get(CONF_USE_TCP, DEFAULT_USE_TCP):
+            if SigmaTcpClient.pin_usable(self.client.pin):
+                self.tcp = SigmaTcpClient(base, self.client.pin)
+                # The alarm entity calls client.perform_action; send it over TCP when
+                # TCP is in use, and keep the web version for everything else.
+                self._web_perform_action = self.client.perform_action
+                self.client.perform_action = self.perform_action
+            else:
+                _LOGGER.info("Native TCP needs a numeric alarm PIN; using the web interface only")
+
     async def _async_update_data(self):
         # Polling must not run while an arm/disarm action is in progress.
         async with self._poll_lock:
@@ -165,12 +209,215 @@ class SigmaCoordinator(DataUpdateCoordinator):
     def _fetch(self):
         if len(self.partition_ids) == 2:
             return self._fetch_partitions()
+        if self.tcp is None or self._web is None or time.monotonic() < self._tcp_retry_at:
+            data = self._fetch_web()
+            self._set_transport("http")
+            return data
+        try:
+            data = self._fetch_tcp()
+        except (TcpAuthError, TcpPartitionError) as err:
+            # Never retry a rejected PIN: the panel can block it.
+            _LOGGER.warning(
+                "Native TCP turned off until Home Assistant restarts: %s. Using the web interface.", err
+            )
+            self.tcp.close()
+            self.tcp = None
+        except (TcpError, OSError) as err:
+            self.tcp.close()
+            self._tcp_retry_at = time.monotonic() + self._tcp_backoff
+            _LOGGER.warning(
+                "Native TCP failed (%s); using the web interface, trying TCP again in %.0f s",
+                err, self._tcp_backoff,
+            )
+            self._tcp_backoff = min(self._tcp_backoff * 2, TCP_RETRY_MAX)
+        else:
+            self._tcp_backoff = TCP_RETRY_MIN
+            self._set_transport("tcp")
+            return data
+        data = self._fetch_web()
+        self._set_transport("http")
+        return data
+
+    def _set_transport(self, transport):
+        if transport != self.transport:
+            if transport == "tcp":
+                _LOGGER.info("Sigma: using native TCP (firmware %s)", self.tcp.firmware)
+            else:
+                _LOGGER.info("Sigma: using the web interface")
+        self.transport = transport
+        self.update_interval = self._tcp_interval if transport == "tcp" else self._http_interval
+
+    # ------------------------------------------------------------------ native TCP
+
+    def _tcp_status(self):
+        if not self.tcp.connected and self.client._session_authenticated:
+            # One session at a time: leave the web interface before logging in over TCP.
+            self.client.logout()
+        return self.tcp.status(1)
+
+    def _fetch_tcp(self):
+        status = self._tcp_status()
+        now = time.monotonic()
+        unknown = status.part_byte(1) not in self._tcp_states
+        if now - self._web_at >= TCP_WEB_REFRESH or (
+            unknown and now - self._last_check >= TCP_STATE_CHECK_GAP
+        ):
+            status = self._check_web(status)
+        return self._tcp_data(status)
+
+    def _check_web(self, before):
+        """Read the web interface between two TCP reads; learn the state byte if it held."""
+        self.tcp.close()
+        web = None
+        try:
+            web = self._fetch_web()
+        except Exception as err:
+            if self._web is None:
+                raise
+            # Keep the last battery and mains readings; try again in a minute.
+            self._web_at = time.monotonic() - TCP_WEB_REFRESH + 60
+            _LOGGER.warning("Sigma web refresh failed, keeping the last readings: %s", err)
+        finally:
+            self.client.logout()
+            self._last_check = time.monotonic()
+        after = self._tcp_status()
+        if web is not None:
+            value = after.part_byte(1)
+            if value == before.part_byte(1):
+                self._learn(value, web["status"])
+            else:
+                _LOGGER.debug("State byte changed during the web check; not learning it")
+        return after
+
+    def _learn(self, value, status):
+        if status and self._tcp_states.get(value) != status:
+            self._tcp_states[value] = status
+            _LOGGER.info(
+                "Sigma native TCP: state byte 0x%02x is '%s' on the web interface (guess was '%s')",
+                value, status, decode_part_byte(value),
+            )
+
+    def _tcp_state(self, status):
+        value = status.part_byte(1)
+        if value in self._tcp_states:
+            return self._tcp_states[value]
+        _LOGGER.debug("State byte 0x%02x not confirmed yet; guessing", value)
+        return decode_part_byte(value)
+
+    def _tcp_data(self, status):
+        """Coordinator data from a TCP status, with names and power from the web interface."""
+        state = self._tcp_state(status)
+        zones = []
+        for zone in self._web["zones"]:
+            try:
+                reading = status.zones.get(int(zone["zone"]))
+            except (TypeError, ValueError):
+                reading = None
+            if reading is None:
+                zones.append(dict(zone))
+            else:
+                zones.append({
+                    **zone,
+                    "status": "Open" if reading.open else "Closed",
+                    "bypass": reading.bypassed,
+                })
+        bypassed = None if state == "Disarmed" else any(z["bypass"] is True for z in zones)
+        return {
+            "status": state,
+            "zones_bypassed": bypassed,
+            "battery_volt": self._web["battery_volt"],
+            "ac_power": self._web["ac_power"],
+            "zones": zones,
+        }
+
+    def close_tcp(self):
+        if self.tcp is not None:
+            self.tcp.close()
+
+    # ------------------------------------------------------------------ actions
+
+    def perform_action(self, action):
+        """Arm, stay or disarm; runs in the executor."""
+        if self.transport != "tcp" or self.tcp is None:
+            return self._web_perform_action(action)
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.client._acquire_action_lock(), self.hass.loop
+            ).result()
+        except Exception as exc:
+            _LOGGER.error("[ACTION] Failed to acquire lock for '%s': %s", action, exc)
+            return False
+        self._tcp_sent = False
+        fallback = False
+        try:
+            return self._tcp_action(action)
+        except TcpCommandRefused as err:
+            _LOGGER.error("[ACTION] The panel refused '%s': %s", action, err)
+            raise HomeAssistantError(f"The alarm panel refused the command: {err}") from err
+        except (TcpError, OSError) as err:
+            self.close_tcp()
+            if isinstance(err, (TcpAuthError, TcpPartitionError)):
+                _LOGGER.warning("Native TCP turned off until Home Assistant restarts: %s", err)
+                self.tcp = None
+                self._set_transport("http")
+            if self._tcp_sent:
+                # The command may have reached the panel: never send it twice.
+                _LOGGER.error("[ACTION] '%s' outcome unknown after TCP failure: %s", action, err)
+                return False
+            _LOGGER.warning("[ACTION] TCP unavailable (%s); using the web interface", err)
+            fallback = True
+        finally:
+            self.hass.loop.call_soon_threadsafe(self.lock.release)
+        if fallback:
+            return self._web_perform_action(action)
+
+    def _tcp_action(self, action):
+        desired = DESIRED_STATE[action]
+        status = self._tcp_status()
+        if self._confirmed_state(status) == desired:
+            _LOGGER.info("[ACTION] Alarm already in desired state (%s)", desired)
+            self._publish(status)
+            return True
+        self._tcp_sent = True
+        _LOGGER.debug("[ACTION] Sending '%s' over TCP", action)
+        status = self.tcp.command(action)
+        deadline = time.monotonic() + TCP_ACTION_TIMEOUT
+        while True:
+            if self._confirmed_state(status) == desired:
+                _LOGGER.info("[ACTION SUCCESS] '%s' reached %s over TCP", action, desired)
+                self._publish(status)
+                return True
+            if time.monotonic() > deadline:
+                _LOGGER.error(
+                    "[ACTION FAILED] '%s' did not reach %s within %.0f s (state byte 0x%02x)",
+                    action, desired, TCP_ACTION_TIMEOUT, status.part_byte(1),
+                )
+                return False
+            time.sleep(0.5)
+            status = self._tcp_status()
+
+    def _confirmed_state(self, status):
+        """State of a TCP reading; an unknown byte is checked on the web interface once."""
+        if status.part_byte(1) not in self._tcp_states:
+            status = self._check_web(status)
+            if status.part_byte(1) not in self._tcp_states:
+                return None
+        return self._tcp_states[status.part_byte(1)]
+
+    def _publish(self, status):
+        data = self._tcp_data(status)
+        self._last_data = data
+        self.hass.loop.call_soon_threadsafe(self.async_set_updated_data, data)
+
+    # ------------------------------------------------------------------ web interface
+
+    def _fetch_web(self):
         data = self.client.safe_get_status()
         parsed, bypass = self.client.parse_alarm_status(data.get("alarm_status"))
         if not parsed or data.get("battery_volt") is None or not data.get("zones"):
             raise ValueError("Incomplete data")
 
-        return {
+        self._web = {
             "status": parsed,
             "zones_bypassed": bypass,
             "battery_volt": data.get("battery_volt"),
@@ -184,6 +431,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
                 for z in data["zones"]
             ],
         }
+        self._web_at = time.monotonic()
+        return self._web
 
     def _fetch_partitions(self):
         results = {}

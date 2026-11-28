@@ -9,8 +9,8 @@ The Ixion module of Sigma panels serves two local interfaces:
 
 This page describes port 5052. Each fact is marked with where it comes from:
 
-- **live**: read on an Ixion reporting `Version 12.0` with two partitions defined and a keypad PIN that only
-  reaches partition 1, using read-only commands only. Nothing was armed, disarmed or bypassed.
+- **live**: read on an Ixion reporting `Version 12.0`, with one partition in use although the panel reports two
+  (`PARMASK=03`), using read-only commands only. Nothing was armed, disarmed or bypassed.
 - **fork**: reported by the fork's author on AEOLUS firmware 10.3, not checked here.
 - **app**: meaning taken from the S-Mobile Cloud app (see [reverse-engineering.md](reverse-engineering.md)). The
   app talks to Sigma's cloud, not to this port, so these are hints about meaning, not about bytes.
@@ -69,14 +69,14 @@ There is no "arm all" command in the fork. The cloud app arms partitions one by 
 
 ### PIN scope
 
-The panel above defines two partitions (`PARMASK=03`), but the PIN used only reaches partition 1. Then:
+The panel above reports two partitions (`PARMASK=03`), but only partition 1 is in use. Then:
 
 - `partition=2` does not fail. It replies with partition 1's status block (`Partition: 1`).
 - `zones=2` replies with an empty list (`#ZonesStart#`, `#ZonesEnd#`).
 
-So `PARMASK` lists the partitions that exist, not the ones the PIN can use. A client has to check the
-`Partition:` line of every reply. **live** The fork takes its partition list from `PARMASK`, so on this panel its
-setup fails with "Panel returned wrong partition".
+So `PARMASK` can list partitions that are not in use, or that the PIN cannot reach. A client has to check the
+`Partition:` line of every reply. **live** The fork takes its partition list from `PARMASK`, so on this
+single-partition panel its setup fails with "Panel returned wrong partition".
 
 ## Status block
 
@@ -103,7 +103,7 @@ comma-separated hex bytes, padded with spaces after the `=`.
 
 | Field | Meaning |
 |---|---|
-| `PARMASK` | Bit mask of the partitions that exist. Bit 0 = partition 1. **live** |
+| `PARMASK` | Bit mask of partitions. Bit 0 = partition 1. Can include partitions that are not in use. **live** |
 | `PART` | One byte per partition, in order: the partition state. See below. |
 | `MASK` | Bit mask of the zones that exist in the selected partition. **live** |
 | `ZONES` | Bit mask of open zones. **live** (matched the web interface zone by zone) |
@@ -198,3 +198,25 @@ The status block has no battery voltage or mains power field. The web interface 
 3. Whether a PIN that reaches several partitions sees them all through `partition=N`.
 4. History, `unique` and all control commands on firmware 12.0.
 5. Whether the panel ever sends anything unasked. The fork saw nothing while listening.
+
+## How the integration uses it
+
+From version 1.4.0 the integration uses this port by default for entries with one PIN. This is experimental.
+
+- It logs in with the alarm PIN already configured (or the web password when no PIN is set, as on the web
+  interface). A PIN that is not all digits is never sent. A rejected PIN is never retried.
+- The first poll after start-up is over the web interface, which gives the zone names, battery voltage and mains
+  power. After that, polls use `partition=1` over TCP, every 2 seconds unless the update interval was changed
+  from its default. The web interface is read again every 5 minutes for battery and mains power: the integration
+  closes TCP, reads the web pages, logs out, and logs in over TCP again.
+- The `PART` byte is never trusted on its own. The first time a value appears, the integration reads the web
+  interface, keeps the state it shows if the byte did not change during the read, and logs
+  `state byte 0x.. is '...' on the web interface`. Until a byte has been checked (at most once a minute while
+  polling), it uses the fork's decoding.
+- Arm, stay and disarm use `arm=1`, `home=1` and `disarm=1`. Each command is sent at most once; the integration
+  then reads the state for up to 15 seconds. If the connection drops after sending, it does not send again. An
+  `ERROR:` reply, such as open zones, is shown as an error in Home Assistant.
+- When TCP fails (port closed, timeout, the web interface opened elsewhere), that poll uses the web interface and
+  TCP is tried again after 30 seconds, then up to 10 minutes. Entries with a second partition PIN, and entries with
+  **Use native TCP** turned off in Configure, use the web interface only.
+- The alarm entity shows the connection in its `transport` attribute (and `firmware` over TCP).

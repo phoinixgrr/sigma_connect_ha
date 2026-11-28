@@ -26,3 +26,13 @@ DEFAULT_ENABLE_ANALYTICS = True
 
 CONF_PARTITION_2_PIN = "partition_2_pin"
 MIN_PARTITION_UPDATE_INTERVAL = 60.0
+
+# Native TCP (port 5052), single-PIN entries only. See docs/tcp-protocol.md.
+CONF_USE_TCP = "use_tcp"
+DEFAULT_USE_TCP = True
+DEFAULT_TCP_UPDATE_INTERVAL = 2.0   # used while TCP works and the interval is left at its default
+TCP_WEB_REFRESH = 300.0             # battery and mains power still come from the web interface
+TCP_STATE_CHECK_GAP = 60.0          # minimum time between web checks of an unknown state byte
+TCP_RETRY_MIN = 30.0                # after a TCP failure, use the web interface this long first
+TCP_RETRY_MAX = 600.0
+TCP_ACTION_TIMEOUT = 15.0           # how long to wait for the panel to confirm a command
