@@ -459,3 +459,15 @@ async def test_history_follow_ups_after_a_keypad_change(sim_panel, sim_tcp_facto
 def test_history_follow_ups_are_spread_over_half_a_minute():
     assert coordinator_module.HISTORY_FOLLOW_UPS[0] >= 1  # the panel writes its log a moment later
     assert coordinator_module.HISTORY_FOLLOW_UPS[-1] <= coordinator_module.HISTORY_REFRESH
+
+
+async def test_history_sensors_read_several_pages(sim_panel, sim_tcp_factory, monkeypatch):
+    monkeypatch.setattr(coordinator_module, "HISTORY_RECORDS", 5)
+    tcp = sim_tcp_factory(sim_panel)  # two records per page
+    tcp.history["actions"] = [f"{n} 28-11-2026 10:{n:02d} 1 4 OΠΛIΣH {n}" for n in range(1, 9)]
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    records = sim.entity("Sigma Last Action").extra_state_attributes["records"]
+    assert [r["description"] for r in records] == [f"OΠΛIΣH {n}" for n in range(1, 6)]
+    assert [line for line in tcp.received if line.startswith("action_from=")] == [
+        "action_from=1,1", "action_from=1,3", "action_from=1,5"]

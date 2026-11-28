@@ -62,6 +62,7 @@ HISTORY_RETRY = 600.0      # after a failed history read
 # The panel writes its log a moment after a state change: read it again at these
 # seconds after a command, or after the state changed from the keypad or the app.
 HISTORY_FOLLOW_UPS = (2.0, 5.0, 15.0, 30.0)
+HISTORY_RECORDS = 30       # one arm/disarm with its automatic bypasses can fill a 10-record page
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -402,7 +403,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
             return
         self._history_at = now
         try:
-            history = {kind: self.tcp.history(1, kind).records for kind in ("events", "actions")}
+            history = {kind: self._history_records(kind) for kind in ("events", "actions")}
         except TcpCommandRefused as err:
             self._history_supported = False
             _LOGGER.info("Sigma native TCP: the panel does not provide its history (%s)", err)
@@ -414,6 +415,17 @@ class SigmaCoordinator(DataUpdateCoordinator):
                             "trying again in %.0f minutes", err, HISTORY_RETRY / 60)
             return
         self.history = history
+
+    def _history_records(self, kind):
+        """The newest HISTORY_RECORDS records, a page (usually 10) at a time."""
+        records, start = [], 1
+        for _ in range(HISTORY_RECORDS):  # bounded even if the panel misreports has_more
+            page = self.tcp.history(1, kind, start)
+            records += page.records
+            if not page.has_more or not page.records or len(records) >= HISTORY_RECORDS:
+                break
+            start += len(page.records)
+        return records[:HISTORY_RECORDS]
 
     def _refresh_web(self, before):
         """The web read every minute, for battery and mains power, between two TCP reads.
