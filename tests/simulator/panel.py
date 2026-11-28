@@ -138,6 +138,7 @@ class FakePanel:
         }
         self.battery_volt = 13.5
         self.ac_power = True
+        self.panel_model, self.panel_firmware, self.module_version = "AEOLUS", "12.0", "1.3.9"
 
         # What happened, for assertions.
         self.requests: list[tuple[str, str]] = []
@@ -150,6 +151,7 @@ class FakePanel:
         self.fail_requests: dict[str, int] = {}  # path -> number of HTTP 500 answers
         self.command_started = threading.Event()
         self._hold: threading.Event | None = None
+        self.login_hooks: list = []
 
         self._lock = threading.RLock()
         self._tokens: set[str] = set()
@@ -229,8 +231,10 @@ class FakePanel:
         token = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(24))
         self._tokens.add(token)
         return self._page(
-            f"<form method='post'><input type='hidden' name='gen_input' value='{token}'>"
-            "<input name='username'><input name='password' type='password'></form>"
+            f"<form method='post'><p>{self.panel_model}  v{self.panel_firmware}</p>"
+            f"<input type='hidden' name='gen_input' value='{token}'>"
+            "<input name='username'><input name='password' type='password'>"
+            f"<br>Ixion Ver: {self.module_version}</form>"
         )
 
     def _status_text(self, partition: Partition) -> str:
@@ -318,6 +322,8 @@ class FakePanel:
                 if form.get("username") == self.username and self._verify(form, [self.password]):
                     # One session at a time: a new login ends the previous one.
                     self._sessions.clear()
+                    for hook in self.login_hooks:  # also ends a TCP session (tcp_panel.py)
+                        hook()
                     sid = secrets.token_hex(8)
                     self._sessions[sid] = _Session(created=time.monotonic())
                     return 200, self._page("Welcome"), f"SID={sid}; Path=/"

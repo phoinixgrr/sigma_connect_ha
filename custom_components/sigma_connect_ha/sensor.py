@@ -77,8 +77,6 @@ class SigmaSensor(CoordinatorEntity, SensorEntity):
             "identifiers": {(DOMAIN, self.entry.entry_id)},
             "name": "Sigma Alarm",
             "manufacturer": "Sigma",
-            "model": "Ixion",
-            "sw_version": "1.0.0",
         }
 
 

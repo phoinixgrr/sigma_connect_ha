@@ -31,13 +31,25 @@
         "description": "Διαμόρφωση του Sigma Alarm.",
         "data": {
           "pin": "PIN Συναγερμού – Τμήμα 1",
-          "update_interval": "Συχνότητα Ελέγχου Κατάστασης (δευτ.)",
           "enable_analytics": "Αποστολή Ανώνυμων Στατιστικών",
-          "partition_2_pin": "PIN Συναγερμού – Τμήμα 2"
+          "partition_2_pin": "PIN Συναγερμού – Τμήμα 2",
+          "transport": "Σύνδεση",
+          "update_interval": "Refresh rate HTTP (δευτ.)",
+          "tcp_update_interval": "Refresh rate TCP (δευτ.)"
         },
         "data_description": {
-          "partition_2_pin": "Προαιρετικό. Αφήστε το κενό αν ο συναγερμός έχει ένα τμήμα."
+          "partition_2_pin": "Προαιρετικό. Αφήστε το κενό αν ο συναγερμός έχει ένα τμήμα.",
+          "update_interval": "Αγνοείται με native TCP.",
+          "tcp_update_interval": "Αγνοείται με τη Web διεπαφή."
         }
+      }
+    }
+  },
+  "selector": {
+    "transport": {
+      "options": {
+        "http": "Web διεπαφή (HTTP)",
+        "tcp": "Native TCP, θύρα 5052 (πειραματικό) 🚀 (FAST!)"
       }
     }
   }

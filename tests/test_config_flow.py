@@ -122,75 +122,40 @@ class TestOptionsFlow:
         assert "data_schema" in result
 
     @pytest.mark.asyncio
-    @patch("custom_components.sigma_connect_ha.config_flow.async_create_notification")
-    async def test_options_saves_options(self, mock_notification, options_flow):
-        """Test options flow saves options."""
-        user_input = {
-            CONF_PIN: "9999",
-            "update_interval": 20.0,
-            "retry_total": 3,
-            "retry_backoff_factor": 1.0,
-            "retry_attempts_for_html": 5,
-            "max_total_attempts": 5,
-            "max_action_attempts": 3,
-            "action_base_delay": 3.0,
-            "post_action_extra_delay": 6.0,
-            "max_consecutive_failures": 5,
-            "enable_analytics": False,
-        }
+    async def test_both_rates_are_on_one_screen_with_their_defaults(self, options_flow, mock_config_entry):
+        mock_config_entry.options = {}
+        result = await options_flow.async_step_init(user_input=None)
+        assert result["step_id"] == "init"
+        keys = [str(k) for k in result["data_schema"].schema]
+        assert "update_interval" in keys and "tcp_update_interval" in keys
+        values = result["data_schema"]({})
+        assert values["update_interval"] == 10.0
+        assert values["tcp_update_interval"] == 0.5
+        assert result["data_schema"]({"update_interval": 0.4})["update_interval"] == 0.4
 
-        result = await options_flow.async_step_init(user_input=user_input)
-
+    @pytest.mark.asyncio
+    async def test_options_are_saved_in_one_step(self, options_flow):
+        result = await options_flow.async_step_init(user_input={
+            CONF_PIN: " 9999 ", "transport": "tcp", "update_interval": 10.0,
+            "tcp_update_interval": 0.1, "enable_analytics": False})
         assert result["type"] == FlowResultType.CREATE_ENTRY
-        assert result["data"]["update_interval"] == 20.0
-        assert result["data"]["enable_analytics"] is False
+        assert result["data"][CONF_PIN] == "9999"
+        assert result["data"]["tcp_update_interval"] == 0.1
+        assert result["data"]["update_interval"] == 10.0
 
     @pytest.mark.asyncio
-    @patch("custom_components.sigma_connect_ha.config_flow.async_create_notification")
-    async def test_options_creates_notification(self, mock_notification, options_flow):
-        """Test options flow creates restart notification."""
-        user_input = {
-            CONF_PIN: "",
-            "update_interval": 10.0,
-            "retry_total": 5,
-            "retry_backoff_factor": 0.5,
-            "retry_attempts_for_html": 3,
-            "max_total_attempts": 3,
-            "max_action_attempts": 5,
-            "action_base_delay": 2.0,
-            "post_action_extra_delay": 5.0,
-            "max_consecutive_failures": 3,
-            "enable_analytics": True,
-        }
-
-        await options_flow.async_step_init(user_input=user_input)
-
-        mock_notification.assert_called_once()
-        call_args = mock_notification.call_args
-        # Check notification mentions restart
-        assert "restart" in call_args[0][1].lower()
+    async def test_two_pin_web_rate_has_a_60_second_floor(self, options_flow):
+        result = await options_flow.async_step_init(user_input={
+            CONF_PIN: "", "partition_2_pin": "5678", "transport": "http", "update_interval": 5.0})
+        assert result["data"]["update_interval"] == 60.0
 
     @pytest.mark.asyncio
-    @patch("custom_components.sigma_connect_ha.config_flow.async_create_notification")
-    async def test_options_sanitizes_pin(self, mock_notification, options_flow):
-        """Test options flow strips whitespace from PIN."""
-        user_input = {
-            CONF_PIN: "  5678  ",
-            "update_interval": 10.0,
-            "retry_total": 5,
-            "retry_backoff_factor": 0.5,
-            "retry_attempts_for_html": 3,
-            "max_total_attempts": 3,
-            "max_action_attempts": 5,
-            "action_base_delay": 2.0,
-            "post_action_extra_delay": 5.0,
-            "max_consecutive_failures": 3,
-            "enable_analytics": True,
-        }
-
-        result = await options_flow.async_step_init(user_input=user_input)
-
-        assert result["data"][CONF_PIN] == "5678"
+    async def test_two_pin_tcp_has_no_floor(self, options_flow):
+        result = await options_flow.async_step_init(user_input={
+            CONF_PIN: "", "partition_2_pin": "5678", "transport": "tcp",
+            "update_interval": 5.0, "tcp_update_interval": 0.5})
+        assert result["data"]["update_interval"] == 5.0
+        assert result["data"]["tcp_update_interval"] == 0.5
 
 
 class TestConfigFlowOptionsHandler:

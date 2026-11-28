@@ -4,6 +4,7 @@ import re
 import time
 import asyncio
 
+from bs4 import BeautifulSoup
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.const import CONF_HOST, CONF_USERNAME, CONF_PASSWORD
@@ -29,10 +30,32 @@ from .const import (
     DEFAULT_MAX_CONSECUTIVE_FAILURES,
     CONF_ENABLE_ANALYTICS,
     DEFAULT_ENABLE_ANALYTICS,
+    CONF_TRANSPORT,
+    DEFAULT_TRANSPORT,
+    TRANSPORT_TCP,
+    CONF_TCP_UPDATE_INTERVAL,
+    DEFAULT_TCP_UPDATE_INTERVAL,
+    TCP_WEB_REFRESH,
+    TCP_ACTION_TIMEOUT,
 )
 from . import sigma_client
-from .partition_client import PartitionClient
+from .partition_client import ActionNotAllowedError, PartitionClient
+from .tcp_client import (
+    SigmaTcpClient,
+    TcpAuthError,
+    TcpCommandRefused,
+    TcpError,
+    TcpPartitionError,
+    decode_part_byte,
+)
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+
+DESIRED_STATE = {"arm": "Armed", "disarm": "Disarmed", "stay": "Armed Perimeter"}
+KNOWN_STATE_BYTES = {0x00: "Disarmed", 0x08: "Armed", 0x0A: "Armed Perimeter"}
+WEB_READ_ATTEMPTS = 3      # reads of the zones page within one web session
+WEB_AFTER_TCP_DELAY = 1.0  # seconds the panel needs to switch between TCP and the web
+TCP_PIN_SWITCH_DELAY = 1.0  # between TCP sessions with different PINs (assumed like the web)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -79,10 +102,15 @@ class SigmaCoordinator(DataUpdateCoordinator):
             CONF_MAX_CONSECUTIVE_FAILURES, DEFAULT_MAX_CONSECUTIVE_FAILURES
         )
 
-        interval = opts.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
         second_pin = opts.get(CONF_PARTITION_2_PIN, entry.data.get(CONF_PARTITION_2_PIN, "")).strip()
-        if second_pin:
-            interval = max(interval, MIN_PARTITION_UPDATE_INTERVAL)
+        use_tcp = opts.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) == TRANSPORT_TCP
+        if use_tcp:
+            interval = opts.get(CONF_TCP_UPDATE_INTERVAL, DEFAULT_TCP_UPDATE_INTERVAL)
+        else:
+            interval = opts.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
+            if second_pin:
+                # Each web PIN switch is a full login.
+                interval = max(interval, MIN_PARTITION_UPDATE_INTERVAL)
         update_interval = timedelta(seconds=interval)
 
         # Locks: one for polling, one to serialize actions
@@ -119,6 +147,34 @@ class SigmaCoordinator(DataUpdateCoordinator):
             self.partition_ids = ("1", "2")
         self.client._config.update(entry.options)
 
+        # Native TCP, when chosen under Configure. The web interface still provides zone
+        # names at start-up, and battery voltage and mains power.
+        self.transport = "http"
+        self.tcp = None
+        self._tcp_blocked = None         # why TCP must not be tried again (rejected PIN)
+        self._web = None                 # last web reading (partition 1), in coordinator format
+        self._web2 = None                # partition 2 zone names, from the start-up web read
+        self._web_at = float("-inf")
+        # State byte -> status: the values confirmed on firmware 12.0, plus any value the
+        # one-minute web read shows differently from decode_part_byte.
+        self._tcp_states = dict(KNOWN_STATE_BYTES)
+        self._tcp_sent = False
+        self._tcp_logged = False
+        self._tcp_partition = None       # the partition whose PIN the TCP session uses
+        self._stopped = False
+        if use_tcp:
+            self.transport = "tcp"
+            self._tcp_pins = {"1": self.client.pin}
+            if second_pin:
+                self._tcp_pins["2"] = second_pin
+            self.tcp = SigmaTcpClient(base, self._tcp_pins["1"])
+            if not all(SigmaTcpClient.pin_usable(pin) for pin in self._tcp_pins.values()):
+                self._tcp_blocked = "native TCP needs numeric alarm PINs; enter them under Configure"
+            # The alarm entities call the client; send their commands over TCP instead.
+            self.client.perform_action = self.perform_action
+            if second_pin:
+                self.client.perform_partition_action = self.perform_partition_action
+
     async def _async_update_data(self):
         # Polling must not run while an arm/disarm action is in progress.
         async with self._poll_lock:
@@ -152,25 +208,315 @@ class SigmaCoordinator(DataUpdateCoordinator):
                     )
 
     def _retry_with_backoff(self):
-        for i in range(1, self.max_total_attempts + 1):
+        last = None
+        # Over TCP the next poll is the retry: one attempt, no backoff. The web interface
+        # (and the first web read before TCP) keeps its retries.
+        attempts = 1 if self.tcp is not None and self._web is not None else self.max_total_attempts
+        for i in range(1, attempts + 1):
             try:
-                _LOGGER.debug("Fetch attempt %d/%d", i, self.max_total_attempts)
+                _LOGGER.debug("Fetch attempt %d/%d", i, attempts)
                 return self._fetch()
             except Exception as ex:
+                last = ex
                 _LOGGER.warning("Attempt %d failed: %s", i, ex)
-                if i < self.max_total_attempts:
+                if self._tcp_blocked or self._stopped:
+                    break  # retrying cannot help, and must not reach the panel
+                if i < attempts:
                     time.sleep(sigma_client.RETRY_BACKOFF_FACTOR * (2 ** (i - 1)))
-        raise UpdateFailed("All fetch attempts failed")
+        raise UpdateFailed(f"All fetch attempts failed: {last}")
 
     def _fetch(self):
+        if self._stopped:
+            raise UpdateFailed("Sigma: unloaded")
+        two = len(self.partition_ids) == 2
+        if self.tcp is None:
+            return self._fetch_partitions() if two else self._fetch_web()
+        if self._web is None:
+            # The first read of zone names and power, over the web, before TCP.
+            if not two:
+                return self._fetch_web()
+            data = self._fetch_partitions()
+            self._web = {key: value for key, value in data.items() if key != "partition_2"}
+            self._web2 = dict(data["partition_2"])
+            self._web_at = time.monotonic()
+            return data
+        if self._tcp_blocked:
+            raise UpdateFailed(f"Sigma: {self._tcp_blocked}")
+        try:
+            return self._fetch_tcp()
+        except (TcpAuthError, TcpPartitionError) as err:
+            # Never retry a rejected PIN: the panel can block it.
+            self._tcp_blocked = f"{err}. Not retrying; check the PIN under Configure"
+            self.tcp.close()
+            _LOGGER.error("Sigma native TCP: %s", self._tcp_blocked)
+            raise UpdateFailed(f"Sigma: {self._tcp_blocked}") from err
+        except (TcpError, OSError) as err:
+            self.tcp.close()  # the next attempt reconnects
+            raise UpdateFailed(f"Sigma native TCP: {err}") from err
+
+    # ------------------------------------------------------------------ native TCP
+
+    def _tcp_status(self, partition="1"):
+        if self.tcp.use_pin(self._tcp_pins[partition]):
+            # Switching partition PIN: a new session, and the panel needs a moment first.
+            time.sleep(TCP_PIN_SWITCH_DELAY)
+        self._tcp_partition = partition
+        if self.tcp.connected:
+            return self.tcp.status(int(partition))
+        if self.client._session_authenticated:
+            # One session at a time: leave the web interface before logging in over TCP,
+            # and give the panel a moment, or the TCP login times out.
+            self.client.logout()
+            time.sleep(WEB_AFTER_TCP_DELAY)
+        status = self.tcp.status(int(partition))
+        if not self._tcp_logged:
+            self._tcp_logged = True
+            _LOGGER.info("Sigma: polling over native TCP (firmware %s)", self.tcp.firmware)
+        return status
+
+    def _fetch_tcp(self):
         if len(self.partition_ids) == 2:
-            return self._fetch_partitions()
-        data = self.client.safe_get_status()
+            return self._fetch_tcp_partitions()
+        status = self._tcp_status()
+        if time.monotonic() - self._web_at >= TCP_WEB_REFRESH:
+            status = self._refresh_web(status)
+        return self._tcp_data(status)
+
+    def _fetch_tcp_partitions(self):
+        """Both partitions over TCP, one PIN each: start with the PIN already logged in."""
+        if time.monotonic() - self._web_at >= TCP_WEB_REFRESH:
+            self._web_read_between_tcp()
+        first = self._tcp_partition or "1"
+        results = {}
+        for partition in (first, "2" if first == "1" else "1"):
+            results[partition] = self._tcp_data(self._tcp_status(partition), partition)
+        data = dict(results["1"])
+        data["partition_2"] = results["2"]
+        return data
+
+    def _refresh_web(self, before):
+        """The web read every minute, for battery and mains power, between two TCP reads.
+
+        The web page also shows the state, so compare it with the TCP state byte for free.
+        """
+        web = self._web_read_between_tcp()
+        # One attempt: if the panel is not ready yet, this poll fails and the next reconnects.
+        after = self._tcp_status()
+        if web is not None:
+            value = after.part_byte(1)
+            if value == before.part_byte(1):
+                self._learn(value, web["status"])
+            else:
+                _LOGGER.debug("State byte changed during the web read; not comparing it")
+        return after
+
+    def _web_read_between_tcp(self):
+        """Close TCP, read the web interface once (partition 1), and leave it for TCP again."""
+        self.tcp.close()
+        time.sleep(WEB_AFTER_TCP_DELAY)  # the panel needs a moment to switch sessions
+        web = None
+        try:
+            if isinstance(self.client, PartitionClient):
+                with self.client.partition_scope("1"):
+                    web = self._read_web_once()
+            else:
+                web = self._read_web_once()
+        except Exception as err:
+            # Keep the last battery and mains readings; try again in a minute.
+            self._web_at = time.monotonic() - max(TCP_WEB_REFRESH - 60, 0)
+            _LOGGER.warning("Sigma web read failed, keeping the last readings: %s", err)
+        time.sleep(WEB_AFTER_TCP_DELAY)
+        return web
+
+    def _read_web_once(self):
+        """One login, up to WEB_READ_ATTEMPTS reads of the zones page in that session, one logout.
+
+        Right after a TCP session the panel sometimes serves an incomplete page; reading it
+        again in the same session is cheap, logging in again is not.
+        """
+        client = self.client
+        try:
+            client.login()
+            for attempt in range(WEB_READ_ATTEMPTS):
+                soup = client.select_partition()
+                response = client.session.get(
+                    f"{client.base_url}/{client._extract_zones_url(soup)}",
+                    headers={"Referer": f"{client.base_url}/part.cgi"},
+                    timeout=5,
+                )
+                response.raise_for_status()
+                try:
+                    return self._store_web(client.parse_zones_html(BeautifulSoup(response.text, "html.parser")))
+                except ValueError:
+                    if attempt == WEB_READ_ATTEMPTS - 1:
+                        raise
+                    _LOGGER.debug("Incomplete web page; reading it again (%d/%d)",
+                                  attempt + 2, WEB_READ_ATTEMPTS)
+                    time.sleep(WEB_AFTER_TCP_DELAY)
+        finally:
+            client.logout()
+
+    def _learn(self, value, status):
+        """Compare the state on the web page with what the TCP byte decodes to."""
+        if not status:
+            return
+        current = self._tcp_state_value(value)
+        if current != status:
+            _LOGGER.warning(
+                "Sigma native TCP: state byte 0x%02x is '%s' on the web interface, not '%s'; using '%s'",
+                value, status, current, status,
+            )
+        self._tcp_states[value] = status
+
+    def _tcp_state(self, status, partition="1"):
+        return self._tcp_state_value(status.part_byte(int(partition)))
+
+    def _tcp_state_value(self, value):
+        return self._tcp_states.get(value) or decode_part_byte(value)
+
+    def _tcp_data(self, status, partition="1"):
+        """Coordinator data from a TCP status, with names and power from the web interface."""
+        state = self._tcp_state(status, partition)
+        names = self._web if partition == "1" else self._web2
+        zones = []
+        for zone in names["zones"]:
+            try:
+                reading = status.zones.get(int(zone["zone"]))
+            except (TypeError, ValueError):
+                reading = None
+            if reading is None:
+                zones.append(dict(zone))
+            else:
+                zones.append({
+                    **zone,
+                    "status": "Open" if reading.open else "Closed",
+                    "bypass": reading.bypassed,
+                })
+        bypassed = None if state == "Disarmed" else any(z["bypass"] is True for z in zones)
+        data = {
+            "status": state,
+            "zones_bypassed": bypassed,
+            "battery_volt": self._web["battery_volt"],
+            "ac_power": self._web["ac_power"],
+            "zones": zones,
+        }
+        if len(self.partition_ids) == 2:
+            data["zones_available"] = True
+        return data
+
+    @property
+    def firmware(self):
+        """Panel firmware: from the TCP greeting, or the web login page."""
+        if self.tcp is not None and self.tcp.firmware:
+            return self.tcp.firmware
+        return self.client.panel_firmware
+
+    def close_tcp(self):
+        if self.tcp is not None:
+            self.tcp.close()
+
+    def stop(self):
+        """On unload: a poll still running must not reconnect and fight the new instance."""
+        self._stopped = True
+        if self.tcp is not None:
+            self.tcp.stop()
+
+    # ------------------------------------------------------------------ actions
+
+    def perform_partition_action(self, action, partition):
+        return self.perform_action(action, str(partition))
+
+    def perform_action(self, action, partition="1"):
+        """Arm, stay or disarm over TCP; runs in the executor."""
+        if self._tcp_blocked:
+            raise HomeAssistantError(f"Sigma: {self._tcp_blocked}")
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.client._acquire_action_lock(), self.hass.loop
+            ).result()
+        except Exception as exc:
+            _LOGGER.error("[ACTION] Failed to acquire lock for '%s': %s", action, exc)
+            return False
+        self._tcp_sent = False
+        try:
+            return self._tcp_action(action, partition)
+        except TcpCommandRefused as err:
+            _LOGGER.error("[ACTION] The panel refused '%s': %s", action, err)
+            raise HomeAssistantError(f"The alarm panel refused the command: {err}") from err
+        except (TcpError, OSError) as err:
+            self.close_tcp()
+            if isinstance(err, (TcpAuthError, TcpPartitionError)):
+                self._tcp_blocked = f"{err}. Not retrying; check the PIN under Configure"
+            if self._tcp_sent:
+                # The command may have reached the panel: never send it twice.
+                _LOGGER.error("[ACTION] '%s' outcome unknown after a TCP failure: %s", action, err)
+                return False
+            raise HomeAssistantError(f"Sigma native TCP unavailable: {err}") from err
+        finally:
+            self.hass.loop.call_soon_threadsafe(self.lock.release)
+
+    def _tcp_action(self, action, partition="1"):
+        desired = DESIRED_STATE[action]
+        last = self._last_data or {}
+        if partition == "2":
+            last = last.get("partition_2") or {}
+        current = last.get("status")
+        if len(self.partition_ids) == 2 and action == "stay" and current == "Armed":
+            # Same rule as the web interface's two-PIN mode.
+            raise ActionNotAllowedError(
+                "Cannot change a fully armed partition to perimeter mode directly. "
+                "Disarm it manually first when you want to change mode."
+            )
+        # The last poll is at most one poll old: no extra status read before the command.
+        if current == desired:
+            _LOGGER.info("[ACTION] Partition %s already in desired state (%s)", partition, desired)
+            return True
+        if not self.tcp.connected or self._tcp_partition != partition:
+            self._tcp_status(partition)  # connect first: a failure here means nothing was sent
+        self._tcp_sent = True
+        _LOGGER.debug("[ACTION] Sending '%s' for partition %s over TCP", action, partition)
+        try:
+            status = self.tcp.command(action, int(partition))
+        except TcpCommandRefused as err:
+            # "is armed" / "is disarmed": the state changed since the last poll.
+            if not any(text in str(err).casefold() for text in ("is armed", "is disarmed")):
+                raise
+            status = self._tcp_status(partition)
+        deadline = time.monotonic() + TCP_ACTION_TIMEOUT
+        while True:
+            if self._tcp_state(status, partition) == desired:
+                _LOGGER.info("[ACTION SUCCESS] '%s' reached %s over TCP (partition %s)",
+                             action, desired, partition)
+                self._publish(status, partition)
+                return True
+            if time.monotonic() > deadline:
+                _LOGGER.error(
+                    "[ACTION FAILED] '%s' did not reach %s within %.0f s (state byte 0x%02x)",
+                    action, desired, TCP_ACTION_TIMEOUT, status.part_byte(int(partition)),
+                )
+                return False
+            time.sleep(0.2)
+            status = self._tcp_status(partition)
+
+    def _publish(self, status, partition="1"):
+        data = self._tcp_data(status, partition)
+        if len(self.partition_ids) == 2:
+            self.hass.loop.call_soon_threadsafe(self.async_set_partition_data, partition, data)
+            return
+        self._last_data = data
+        self.hass.loop.call_soon_threadsafe(self.async_set_updated_data, data)
+
+    # ------------------------------------------------------------------ web interface
+
+    def _fetch_web(self):
+        return self._store_web(self.client.safe_get_status())
+
+    def _store_web(self, data):
         parsed, bypass = self.client.parse_alarm_status(data.get("alarm_status"))
         if not parsed or data.get("battery_volt") is None or not data.get("zones"):
             raise ValueError("Incomplete data")
 
-        return {
+        self._web = {
             "status": parsed,
             "zones_bypassed": bypass,
             "battery_volt": data.get("battery_volt"),
@@ -184,6 +530,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
                 for z in data["zones"]
             ],
         }
+        self._web_at = time.monotonic()
+        return self._web
 
     def _fetch_partitions(self):
         results = {}

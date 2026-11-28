@@ -33,8 +33,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         identifiers={(DOMAIN, entry.entry_id)},
         manufacturer="Sigma",
         name="Sigma Alarm",
-        model="Ixion",
-        sw_version="1.0.0",
+        model=coordinator.client.panel_model or "Ixion",
+        sw_version=coordinator.firmware,
+        hw_version=(f"Ixion {coordinator.client.module_version}"
+                    if coordinator.client.module_version else None),
     )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
@@ -44,11 +46,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # ---- forward exactly once (duplicates hide the tile) ----
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Apply changed settings right away instead of asking for a restart.
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
+
+
+async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id)
+        coordinator = hass.data[DOMAIN].pop(entry.entry_id)["coordinator"]
+        await hass.async_add_executor_job(coordinator.stop)
     return unload_ok

@@ -80,6 +80,7 @@ async def start_integration(
     pin: str = "1234",
     username: str | None = None,
     password: str | None = None,
+    tcp=None,
 ) -> SimulatedIntegration:
     """Set up the integration against ``panel``, like async_setup_entry does."""
     tracked: list[asyncio.Task] = []
@@ -93,11 +94,15 @@ async def start_integration(
         "pin": pin,
     }
     entry.options = dict(options or {})
+    if tcp is not None:  # a FakeTcpPanel for port 5052; without one, the default (web) applies
+        entry.options.setdefault("transport", "tcp")
 
     coordinator = SigmaCoordinator(hass, entry)
     # The integration always builds http://<host>:5053; point it at the simulator instead.
     coordinator.client.base_url = panel.url
     coordinator.client._config["version"] = "simulated"
+    if tcp is not None and coordinator.tcp is not None:
+        coordinator.tcp.host, coordinator.tcp.port = tcp.address
 
     sim = SimulatedIntegration(panel, hass, entry, coordinator)
     sim._tasks = tracked

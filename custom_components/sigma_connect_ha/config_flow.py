@@ -5,7 +5,11 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.const import CONF_HOST, CONF_USERNAME, CONF_PASSWORD
 from homeassistant.helpers import config_validation as cv
-from homeassistant.components.persistent_notification import async_create as async_create_notification
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
 from .const import (
     DOMAIN,
@@ -28,6 +32,12 @@ from .const import (
     CONF_ENABLE_ANALYTICS,
     DEFAULT_ENABLE_ANALYTICS,
     CONF_PIN,
+    CONF_TRANSPORT,
+    DEFAULT_TRANSPORT,
+    CONF_TCP_UPDATE_INTERVAL,
+    DEFAULT_TCP_UPDATE_INTERVAL,
+    TRANSPORT_HTTP,
+    TRANSPORT_TCP,
 )
 
 
@@ -68,22 +78,18 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class OptionsFlowHandler(config_entries.OptionsFlow):
-    """Handle options flow for Sigma Alarm integration advanced settings."""
+    """Settings. Saving reloads the integration (see __init__.py), so no restart is needed."""
 
     def __init__(self, config_entry):
         self._entry = config_entry
 
     async def async_step_init(self, user_input=None):
         if user_input is not None:
-            async_create_notification(
-                self.hass,
-                "Please restart Home Assistant for the Sigma Alarm changes to take effect.",
-                title="Sigma Alarm Integration",
-            )
-            pin = (user_input.get(CONF_PIN) or "").strip()
-            user_input[CONF_PIN] = pin
-            user_input[CONF_PARTITION_2_PIN] = user_input.get(CONF_PARTITION_2_PIN, "").strip()
-            if user_input[CONF_PARTITION_2_PIN]:
+            user_input[CONF_PIN] = (user_input.get(CONF_PIN) or "").strip()
+            user_input[CONF_PARTITION_2_PIN] = (user_input.get(CONF_PARTITION_2_PIN) or "").strip()
+            web = user_input.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) != TRANSPORT_TCP
+            if user_input[CONF_PARTITION_2_PIN] and web:
+                # Each web PIN switch is a full login.
                 user_input[CONF_UPDATE_INTERVAL] = max(
                     float(user_input.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)),
                     MIN_PARTITION_UPDATE_INTERVAL,
@@ -91,17 +97,26 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             return self.async_create_entry(title="", data=user_input)
 
         opts = self._entry.options
+        rate = vol.All(vol.Coerce(float), vol.Range(min=0.1))
         schema = vol.Schema({
             vol.Optional(CONF_PIN, default=opts.get(CONF_PIN, self._entry.data.get(CONF_PIN, ""))): str,
             vol.Optional(CONF_PARTITION_2_PIN, default=opts.get(CONF_PARTITION_2_PIN, self._entry.data.get(CONF_PARTITION_2_PIN, ""))): str,
             vol.Optional(
-                CONF_UPDATE_INTERVAL,
-                default=opts.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL),
-            ): vol.All(vol.Coerce(float), vol.Range(min=1.0)),
+                CONF_TRANSPORT,
+                default=opts.get(CONF_TRANSPORT, DEFAULT_TRANSPORT),
+            ): SelectSelector(SelectSelectorConfig(
+                options=[TRANSPORT_HTTP, TRANSPORT_TCP],
+                translation_key=CONF_TRANSPORT,
+                mode=SelectSelectorMode.LIST,
+            )),
+            # Only the rate of the selected connection is used.
+            vol.Optional(CONF_UPDATE_INTERVAL,
+                         default=opts.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)): rate,
+            vol.Optional(CONF_TCP_UPDATE_INTERVAL,
+                         default=opts.get(CONF_TCP_UPDATE_INTERVAL, DEFAULT_TCP_UPDATE_INTERVAL)): rate,
             vol.Optional(
                 CONF_ENABLE_ANALYTICS,
                 default=opts.get(CONF_ENABLE_ANALYTICS, DEFAULT_ENABLE_ANALYTICS),
             ): bool,
         })
-
         return self.async_show_form(step_id="init", data_schema=schema)

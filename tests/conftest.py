@@ -283,3 +283,24 @@ def sim_panel_factory(monkeypatch):
 def sim_panel(sim_panel_factory):
     """A single-partition simulated panel (classic Ixion, PIN 1234)."""
     return sim_panel_factory()
+
+
+@pytest.fixture
+def sim_tcp_factory(monkeypatch):
+    """Start FakeTcpPanels for FakePanels; stopped after the test."""
+    from custom_components.sigma_connect_ha import coordinator
+    from tests.simulator.tcp_panel import FakeTcpPanel
+
+    monkeypatch.setattr(coordinator, "WEB_AFTER_TCP_DELAY", 0)
+    monkeypatch.setattr(coordinator, "TCP_PIN_SWITCH_DELAY", 0)
+
+    started = []
+
+    def make(panel, **kwargs):
+        tcp = FakeTcpPanel(panel, **kwargs).start()
+        started.append(tcp)
+        return tcp
+
+    yield make
+    for tcp in started:
+        tcp.stop()

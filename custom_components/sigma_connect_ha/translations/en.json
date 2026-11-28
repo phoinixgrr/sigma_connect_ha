@@ -31,13 +31,25 @@
         "description": "Configure your Sigma Alarm integration.",
         "data": {
           "pin": "Alarm PIN – Partition 1",
-          "update_interval": "Status Check Interval (seconds)",
           "enable_analytics": "Send Anonymous Usage Statistics",
-          "partition_2_pin": "Alarm PIN – Partition 2"
+          "partition_2_pin": "Alarm PIN – Partition 2",
+          "transport": "Connection",
+          "update_interval": "HTTP refresh rate (seconds)",
+          "tcp_update_interval": "TCP refresh rate (seconds)"
         },
         "data_description": {
-          "partition_2_pin": "Optional. Leave empty if your panel has one partition."
+          "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
+          "update_interval": "Ignored with native TCP.",
+          "tcp_update_interval": "Ignored with the web interface."
         }
+      }
+    }
+  },
+  "selector": {
+    "transport": {
+      "options": {
+        "http": "Web interface (HTTP)",
+        "tcp": "Native TCP, port 5052 (experimental) 🚀 (FAST!)"
       }
     }
   }
