@@ -138,6 +138,7 @@ class FakePanel:
         }
         self.battery_volt = 13.5
         self.ac_power = True
+        self.panel_model, self.panel_firmware, self.module_version = "AEOLUS", "12.0", "1.3.9"
 
         # What happened, for assertions.
         self.requests: list[tuple[str, str]] = []
@@ -230,8 +231,10 @@ class FakePanel:
         token = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(24))
         self._tokens.add(token)
         return self._page(
-            f"<form method='post'><input type='hidden' name='gen_input' value='{token}'>"
-            "<input name='username'><input name='password' type='password'></form>"
+            f"<form method='post'><p>{self.panel_model}  v{self.panel_firmware}</p>"
+            f"<input type='hidden' name='gen_input' value='{token}'>"
+            "<input name='username'><input name='password' type='password'>"
+            f"<br>Ixion Ver: {self.module_version}</form>"
         )
 
     def _status_text(self, partition: Partition) -> str:

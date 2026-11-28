@@ -70,7 +70,6 @@ class SigmaAlarmPanel(CoordinatorEntity, AlarmControlPanelEntity):
             "identifiers": {(DOMAIN, self.entry.entry_id)},
             "name": "Sigma Alarm",
             "manufacturer": "Sigma",
-            "model": "Ixion",
         }
 
     # ---------------------------------------------------------------------

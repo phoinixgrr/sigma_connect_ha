@@ -137,6 +137,10 @@ class SigmaClient:
         self._analytics_sent = False
         self._config: Dict[str, object] = {}
         self.coordinator = coordinator
+        # From the login page, e.g. "AEOLUS  v12.0" and "Ixion Ver: 1.3.9".
+        self.panel_model: Optional[str] = None
+        self.panel_firmware: Optional[str] = None
+        self.module_version: Optional[str] = None
 
     def _create_session(self) -> requests.Session:
         s = requests.Session()
@@ -193,6 +197,7 @@ class SigmaClient:
     @retry_html_request
     def _submit_login(self) -> None:
         soup = self._get_soup("login.html")
+        self._read_panel_info(soup)
         token = soup.find("input", {"name": "gen_input"})["value"]
         encrypted, gen_val = self._encrypt(self.password, token)
         data = {
@@ -202,6 +207,17 @@ class SigmaClient:
             "Submit": "Apply",
         }
         self.session.post(f"{self.base_url}/login.html", data=data, timeout=5).raise_for_status()
+
+    def _read_panel_info(self, soup: BeautifulSoup) -> None:
+        """Panel model, firmware and Ixion module version, shown on the login page."""
+        for paragraph in soup.find_all("p"):
+            match = re.fullmatch(r"(.+?)\s+v(\d+(?:\.\d+)+)", paragraph.get_text(" ", strip=True))
+            if match:
+                self.panel_model, self.panel_firmware = match[1].strip(), match[2]
+                break
+        match = re.search(r"Ixion\s+Ver:\s*(\d+(?:\.\d+)+)", soup.get_text(" ", strip=True))
+        if match:
+            self.module_version = match[1]
 
     @retry_html_request
     def _submit_pin(self) -> None:

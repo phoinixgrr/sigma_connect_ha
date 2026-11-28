@@ -47,7 +47,6 @@ from .tcp_client import (
     TcpError,
     TcpPartitionError,
     decode_part_byte,
-    read_firmware,
 )
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
@@ -163,7 +162,6 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._tcp_logged = False
         self._tcp_partition = None       # the partition whose PIN the TCP session uses
         self._stopped = False
-        self._probed_firmware = None
         if use_tcp:
             self.transport = "tcp"
             self._tcp_pins = {"1": self.client.pin}
@@ -408,17 +406,10 @@ class SigmaCoordinator(DataUpdateCoordinator):
 
     @property
     def firmware(self):
-        """Panel firmware, from the TCP greeting (read at start-up in either mode)."""
+        """Panel firmware: from the TCP greeting, or the web login page."""
         if self.tcp is not None and self.tcp.firmware:
             return self.tcp.firmware
-        return self._probed_firmware
-
-    def probe_firmware(self):
-        """Read the firmware version once; no login, so no session is disturbed."""
-        self._probed_firmware = read_firmware(sanitize_host(self.entry.data[CONF_HOST]))
-        if self._probed_firmware:
-            _LOGGER.info("Sigma panel firmware %s", self._probed_firmware)
-        return self._probed_firmware
+        return self.client.panel_firmware
 
     def close_tcp(self):
         if self.tcp is not None:

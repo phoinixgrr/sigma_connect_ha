@@ -63,7 +63,7 @@ class TestSigmaSensor:
         assert (DOMAIN, mock_config_entry.entry_id) in device_info["identifiers"]
         assert device_info["name"] == "Sigma Alarm"
         assert device_info["manufacturer"] == "Sigma"
-        assert device_info["model"] == "Ixion"
+        assert "model" not in device_info  # set on the device at setup
 
     def test_sensor_with_none_value(self, mock_coordinator, mock_config_entry):
         """Test sensor handles None value gracefully."""

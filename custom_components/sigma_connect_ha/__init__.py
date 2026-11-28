@@ -25,8 +25,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator = SigmaCoordinator(hass, entry)
     coordinator.client._config["version"] = version
-    if coordinator.tcp is not None:  # web-only entries never touch port 5052
-        await hass.async_add_executor_job(coordinator.probe_firmware)
     await coordinator.async_config_entry_first_refresh()
 
     # ---- mandatory: register one device so HA shows a card ----
@@ -35,8 +33,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         identifiers={(DOMAIN, entry.entry_id)},
         manufacturer="Sigma",
         name="Sigma Alarm",
-        model="Ixion",
+        model=coordinator.client.panel_model or "Ixion",
         sw_version=coordinator.firmware,
+        hw_version=(f"Ixion {coordinator.client.module_version}"
+                    if coordinator.client.module_version else None),
     )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
