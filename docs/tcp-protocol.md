@@ -38,6 +38,10 @@ The panel allows one session at a time across both ports: each TCP login ended t
 port 5053, and the integration logged `Session reuse failed` once per login, then logged in again. **live** Running
 both transports against one panel causes repeated logouts.
 
+Two TCP clients (for example Home Assistant and `tools/tcp_probe.py`, or the S-Mobile app) cannot share the panel
+either: while one is connected, a login from the other is answered `ERROR: Acces Denied`, the same reply as for a
+wrong PIN. **live**
+
 Timing on firmware 12.0: 400–800 ms per request, and 714 ms on average over 5 back-to-back status reads. **live**
 The fork reports 445 ms on average on 10.3.
 
@@ -71,7 +75,9 @@ There is no "arm all" command in the fork. The cloud app arms partitions one by 
 
 The panel above reports two partitions (`PARMASK=03`), but only partition 1 is in use. Then:
 
-- `partition=2` does not fail. It replies with partition 1's status block (`Partition: 1`).
+- With partition 1's PIN, `partition=2` does not fail. It replies with partition 1's status block (`Partition: 1`).
+- With a PIN that belongs to partition 2, login reports `Partition: 2`, `partition=2` answers with an empty `MASK`
+  (no zones), `partition=1` still returns partition 1's status, but `zones=1` and the action log are empty. **live**
 - `zones=2` replies with an empty list (`#ZonesStart#`, `#ZonesEnd#`).
 
 So `PARMASK` can list partitions that are not in use, or that the PIN cannot reach. A client has to check the

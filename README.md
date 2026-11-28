@@ -266,7 +266,14 @@ At the simulator's prompt you can change things as if from the keypad (`arm 1`, 
 
 ### Probing a panel's TCP port
 
-`tools/tcp_probe.py` reads a panel's status over port 5052 without being able to change anything: it only sends the login and read commands. See [docs/reverse-engineering.md](docs/reverse-engineering.md).
+`tools/tcp_probe.py` reads a panel over port 5052 without being able to change anything: it only sends the login and read commands. It shows the firmware, each partition's state and zones (open, bypassed, names), the PGM, temperature and thermostat fields, and the latest actions and events from the panel's log.
+
+```sh
+python3 tools/tcp_probe.py 192.168.x.y                    # PIN from ~/.sigma_pin, never printed
+python3 tools/tcp_probe.py 192.168.x.y --history 30 --raw
+```
+
+Stop Home Assistant's native TCP connection while you use it: the panel allows one TCP session, and refuses the other login with `Acces Denied`. See [docs/reverse-engineering.md](docs/reverse-engineering.md).
 
 ## ☕ Support my work
 
