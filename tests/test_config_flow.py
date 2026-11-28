@@ -122,48 +122,40 @@ class TestOptionsFlow:
         assert "data_schema" in result
 
     @pytest.mark.asyncio
-    async def test_web_interface_asks_only_for_the_http_rate(self, options_flow, mock_config_entry):
-        mock_config_entry.options = {"update_interval": 10.0, "tcp_update_interval": 0.3}
+    async def test_both_rates_are_on_one_screen_with_their_defaults(self, options_flow, mock_config_entry):
+        mock_config_entry.options = {}
+        result = await options_flow.async_step_init(user_input=None)
+        assert result["step_id"] == "init"
+        keys = [str(k) for k in result["data_schema"].schema]
+        assert "update_interval" in keys and "tcp_update_interval" in keys
+        values = result["data_schema"]({})
+        assert values["update_interval"] == 10.0
+        assert values["tcp_update_interval"] == 0.5
+        assert result["data_schema"]({"update_interval": 0.4})["update_interval"] == 0.4
+
+    @pytest.mark.asyncio
+    async def test_options_are_saved_in_one_step(self, options_flow):
         result = await options_flow.async_step_init(user_input={
-            CONF_PIN: " 9999 ", "transport": "http", "enable_analytics": False})
-        assert result["type"] == FlowResultType.FORM
-        assert result["step_id"] == "http"
-        assert list(result["data_schema"].schema) == ["update_interval"]
-
-        result = await options_flow.async_step_http(user_input={"update_interval": 20.0})
+            CONF_PIN: " 9999 ", "transport": "tcp", "update_interval": 10.0,
+            "tcp_update_interval": 0.1, "enable_analytics": False})
         assert result["type"] == FlowResultType.CREATE_ENTRY
-        assert result["data"]["update_interval"] == 20.0
-        assert result["data"]["tcp_update_interval"] == 0.3  # kept
         assert result["data"][CONF_PIN] == "9999"
-        assert result["data"]["enable_analytics"] is False
-
-    @pytest.mark.asyncio
-    async def test_native_tcp_asks_only_for_the_tcp_rate(self, options_flow, mock_config_entry):
-        mock_config_entry.options = {"update_interval": 10.0}
-        result = await options_flow.async_step_init(user_input={CONF_PIN: "", "transport": "tcp"})
-        assert result["step_id"] == "tcp"
-        assert list(result["data_schema"].schema) == ["tcp_update_interval"]
-        assert result["data_schema"]({})["tcp_update_interval"] == 0.5  # the default
-
-        result = await options_flow.async_step_tcp(user_input={"tcp_update_interval": 0.1})
         assert result["data"]["tcp_update_interval"] == 0.1
-        assert result["data"]["update_interval"] == 10.0  # kept
+        assert result["data"]["update_interval"] == 10.0
 
     @pytest.mark.asyncio
-    async def test_http_rate_defaults_to_10_and_accepts_sub_second(self, options_flow, mock_config_entry):
-        mock_config_entry.options = {}
-        await options_flow.async_step_init(user_input={CONF_PIN: "", "transport": "http"})
-        schema = (await options_flow.async_step_http())["data_schema"]
-        assert schema({})["update_interval"] == 10.0
-        assert schema({"update_interval": 0.4})["update_interval"] == 0.4
-
-    @pytest.mark.asyncio
-    async def test_two_pin_web_rate_has_a_60_second_floor(self, options_flow, mock_config_entry):
-        mock_config_entry.options = {}
-        await options_flow.async_step_init(user_input={
-            CONF_PIN: "", "partition_2_pin": "5678", "transport": "http"})
-        result = await options_flow.async_step_http(user_input={"update_interval": 5.0})
+    async def test_two_pin_web_rate_has_a_60_second_floor(self, options_flow):
+        result = await options_flow.async_step_init(user_input={
+            CONF_PIN: "", "partition_2_pin": "5678", "transport": "http", "update_interval": 5.0})
         assert result["data"]["update_interval"] == 60.0
+
+    @pytest.mark.asyncio
+    async def test_two_pin_tcp_has_no_floor(self, options_flow):
+        result = await options_flow.async_step_init(user_input={
+            CONF_PIN: "", "partition_2_pin": "5678", "transport": "tcp",
+            "update_interval": 5.0, "tcp_update_interval": 0.5})
+        assert result["data"]["update_interval"] == 5.0
+        assert result["data"]["tcp_update_interval"] == 0.5
 
 
 class TestConfigFlowOptionsHandler:

@@ -78,22 +78,26 @@ class SigmaAlarmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class OptionsFlowHandler(config_entries.OptionsFlow):
-    """Settings: PINs and connection first, then the refresh rate of that connection."""
+    """Settings. Saving reloads the integration (see __init__.py), so no restart is needed."""
 
     def __init__(self, config_entry):
         self._entry = config_entry
-        self._data = {}
 
     async def async_step_init(self, user_input=None):
-        opts = self._entry.options
         if user_input is not None:
             user_input[CONF_PIN] = (user_input.get(CONF_PIN) or "").strip()
             user_input[CONF_PARTITION_2_PIN] = (user_input.get(CONF_PARTITION_2_PIN) or "").strip()
-            self._data = dict(user_input)
-            if user_input.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) == TRANSPORT_TCP:
-                return await self.async_step_tcp()
-            return await self.async_step_http()
+            web = user_input.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) != TRANSPORT_TCP
+            if user_input[CONF_PARTITION_2_PIN] and web:
+                # Each web PIN switch is a full login.
+                user_input[CONF_UPDATE_INTERVAL] = max(
+                    float(user_input.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)),
+                    MIN_PARTITION_UPDATE_INTERVAL,
+                )
+            return self.async_create_entry(title="", data=user_input)
 
+        opts = self._entry.options
+        rate = vol.All(vol.Coerce(float), vol.Range(min=0.1))
         schema = vol.Schema({
             vol.Optional(CONF_PIN, default=opts.get(CONF_PIN, self._entry.data.get(CONF_PIN, ""))): str,
             vol.Optional(CONF_PARTITION_2_PIN, default=opts.get(CONF_PARTITION_2_PIN, self._entry.data.get(CONF_PARTITION_2_PIN, ""))): str,
@@ -105,42 +109,14 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 translation_key=CONF_TRANSPORT,
                 mode=SelectSelectorMode.LIST,
             )),
+            # Only the rate of the selected connection is used.
+            vol.Optional(CONF_UPDATE_INTERVAL,
+                         default=opts.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)): rate,
+            vol.Optional(CONF_TCP_UPDATE_INTERVAL,
+                         default=opts.get(CONF_TCP_UPDATE_INTERVAL, DEFAULT_TCP_UPDATE_INTERVAL)): rate,
             vol.Optional(
                 CONF_ENABLE_ANALYTICS,
                 default=opts.get(CONF_ENABLE_ANALYTICS, DEFAULT_ENABLE_ANALYTICS),
             ): bool,
         })
         return self.async_show_form(step_id="init", data_schema=schema)
-
-    async def async_step_http(self, user_input=None):
-        """Only the web interface's refresh rate."""
-        if user_input is not None:
-            interval = float(user_input[CONF_UPDATE_INTERVAL])
-            if self._data.get(CONF_PARTITION_2_PIN):
-                interval = max(interval, MIN_PARTITION_UPDATE_INTERVAL)
-            return self._save(CONF_UPDATE_INTERVAL, interval)
-        return self.async_show_form(step_id="http", data_schema=self._rate_schema(
-            CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL))
-
-    async def async_step_tcp(self, user_input=None):
-        """Only the native TCP refresh rate."""
-        if user_input is not None:
-            return self._save(CONF_TCP_UPDATE_INTERVAL, float(user_input[CONF_TCP_UPDATE_INTERVAL]))
-        return self.async_show_form(step_id="tcp", data_schema=self._rate_schema(
-            CONF_TCP_UPDATE_INTERVAL, DEFAULT_TCP_UPDATE_INTERVAL))
-
-    def _rate_schema(self, key, default):
-        return vol.Schema({
-            vol.Required(key, default=self._entry.options.get(key, default)):
-                vol.All(vol.Coerce(float), vol.Range(min=0.1)),
-        })
-
-    def _save(self, key, value):
-        # Saving reloads the integration (see __init__.py), so no restart is needed.
-        # The other connection's rate is kept as it was.
-        data = dict(self._data)
-        for other, default in ((CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL),
-                               (CONF_TCP_UPDATE_INTERVAL, DEFAULT_TCP_UPDATE_INTERVAL)):
-            data[other] = self._entry.options.get(other, default)
-        data[key] = value
-        return self.async_create_entry(title="", data=data)

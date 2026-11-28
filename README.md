@@ -65,8 +65,8 @@ After adding the integration, you can go to **Settings → Devices & Services �
 | **Alarm PIN – Partition 1** | —    | Keypad code (if different from web password)                |
 | **Alarm PIN – Partition 2** | —    | Keypad code of a second partition. Leave empty for one partition |
 | **Connection**           | Web interface | Web interface (HTTP), or Native TCP on port 5052 (experimental); see below |
-| **HTTP refresh rate**    | 10 s    | How often the web interface is checked (at least 60 s with a second partition). Shown when the connection is the web interface |
-| **TCP refresh rate**     | 0.5 s   | How often the panel is checked over native TCP. Shown when the connection is native TCP |
+| **HTTP refresh rate**    | 10 s    | How often the web interface is checked (at least 60 s with a second partition). Used only with the web interface connection |
+| **TCP refresh rate**     | 0.5 s   | How often the panel is checked over native TCP. Used only with the native TCP connection |
 | **Send Analytics**       | On      | Send anonymous usage statistics to help improve the integration |
 
 > **Note:** Changes apply as soon as you submit: the integration reloads itself.
