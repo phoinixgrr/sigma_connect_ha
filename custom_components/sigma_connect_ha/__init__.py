@@ -1,13 +1,18 @@
 """Bootstrap for the Sigma Alarm integration."""
+import logging
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers import config_validation as cv 
 
 from .const import DOMAIN
 from .coordinator import SigmaCoordinator
+from .helpers import stale_unique_ids
 
+_LOGGER = logging.getLogger(__name__)
 PLATFORMS = ["sensor", "alarm_control_panel", "binary_sensor", "switch"]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -42,6 +47,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     if coordinator.client.module_version else None),
     )
 
+    _remove_stale_entities(hass, entry, coordinator)
+
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
         "coordinator": coordinator,
         "config": entry.data,
@@ -52,6 +59,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Apply changed settings right away instead of asking for a restart.
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
+
+
+def _remove_stale_entities(hass: HomeAssistant, entry: ConfigEntry, coordinator) -> None:
+    """Remove entities this setup cannot provide, e.g. after switching back to the web."""
+    ent_reg = er.async_get(hass)
+    entries = er.async_entries_for_config_entry(ent_reg, entry.entry_id)
+    stale = set(stale_unique_ids(
+        [item.unique_id for item in entries],
+        native_tcp=coordinator.tcp is not None,
+        partitions=coordinator.partition_ids,
+    ))
+    for item in entries:
+        if item.unique_id in stale:
+            ent_reg.async_remove(item.entity_id)
+    if stale:
+        _LOGGER.info("Sigma: removed %d entities the web interface cannot provide", len(stale))
+    if coordinator.tcp is None and "2" not in coordinator.partition_ids:
+        dev_reg = dr.async_get(hass)
+        device = dev_reg.async_get_device(identifiers={(DOMAIN, f"{entry.entry_id}_partition_2")})
+        if device is not None:
+            dev_reg.async_remove_device(device.id)
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:

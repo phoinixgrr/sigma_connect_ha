@@ -40,3 +40,20 @@ def zone_reading(data, partition: str, zone: str) -> dict | None:
 def zones_available(data, partition: str) -> bool:
     part = partition_data(data, partition)
     return part is not None and part.get("available", True) and part.get("zones_available", True)
+
+
+def stale_unique_ids(unique_ids, *, native_tcp: bool, partitions) -> list:
+    """Unique IDs of entities a previous setup created that this one cannot provide.
+
+    Over the web interface there are no bypass switches or history sensors (native TCP
+    only), and no partition 2 unless a second PIN is set (native TCP can also find it
+    with one PIN). Over native TCP nothing is removed: a panel that did not answer at
+    start-up must not lose the user's entities.
+    """
+    if native_tcp:
+        return []
+    two = "2" in partitions
+    return [
+        uid for uid in unique_ids
+        if uid.endswith("_bypass_switch") or "_history_" in uid or (not two and "partition_2" in uid)
+    ]

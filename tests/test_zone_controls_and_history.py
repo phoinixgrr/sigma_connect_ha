@@ -471,3 +471,51 @@ async def test_history_sensors_read_several_pages(sim_panel, sim_tcp_factory, mo
     assert [r["description"] for r in records] == [f"OΠΛIΣH {n}" for n in range(1, 6)]
     assert [line for line in tcp.received if line.startswith("action_from=")] == [
         "action_from=1,1", "action_from=1,3", "action_from=1,5"]
+
+
+# ---------------------------------------------------------------------- back to the web
+
+
+def _unique_ids(sim):
+    return [e.unique_id for e in sim.sensors + sim.alarm_panels + sim.binary_sensors + sim.switches]
+
+
+async def test_switching_back_to_the_web_removes_tcp_only_entities(sim_panel_factory, sim_tcp_factory):
+    from custom_components.sigma_connect_ha.helpers import stale_unique_ids
+
+    panel = sim_panel_factory(partitions=2)  # one PIN reaching both partitions, found over TCP
+    tcp_sim = await start_integration(panel, tcp=sim_tcp_factory(panel))
+    web_sim = await start_integration(sim_panel_factory())
+    before, web = _unique_ids(tcp_sim), set(_unique_ids(web_sim))
+
+    stale = stale_unique_ids(before, native_tcp=False, partitions=("1",))
+    assert stale and all(uid not in web for uid in stale)
+    assert {uid for uid in before if uid not in stale} <= web  # everything else the web still provides
+    assert any(uid.endswith("_bypass_switch") for uid in stale)
+    assert any("_history_" in uid for uid in stale)
+    assert any("partition_2" in uid for uid in stale)
+
+
+def test_nothing_is_removed_over_tcp_or_with_a_second_pin():
+    from custom_components.sigma_connect_ha.helpers import stale_unique_ids
+
+    uids = ["x_zone_1_bypass_switch", "x_history_events", "x_panel_partition_2", "x_zone_1_open"]
+    assert stale_unique_ids(uids, native_tcp=True, partitions=("1",)) == []
+    # Two PINs over the web: partition 2 stays, the TCP-only entities go.
+    assert stale_unique_ids(uids, native_tcp=False, partitions=("1", "2")) == [
+        "x_zone_1_bypass_switch", "x_history_events"]
+
+
+def test_stale_entities_and_the_partition_2_device_are_removed(monkeypatch):
+    import custom_components.sigma_connect_ha as integration
+
+    entries = [MagicMock(unique_id=u, entity_id=f"e.{n}") for n, u in enumerate(
+        ["s_zone_1_bypass_switch", "s_history_events", "s_partition_2_zone_5_open", "s_zone_1_open"])]
+    ent_reg, dev_reg = MagicMock(), MagicMock()
+    monkeypatch.setattr(integration.er, "async_get", lambda hass: ent_reg)
+    monkeypatch.setattr(integration.er, "async_entries_for_config_entry", lambda reg, entry_id: entries)
+    monkeypatch.setattr(integration.dr, "async_get", lambda hass: dev_reg)
+    coordinator = MagicMock(tcp=None, partition_ids=("1",))
+    integration._remove_stale_entities(MagicMock(), MagicMock(entry_id="s"), coordinator)
+    assert [c.args[0] for c in ent_reg.async_remove.call_args_list] == ["e.0", "e.1", "e.2"]
+    dev_reg.async_remove_device.assert_called_once()

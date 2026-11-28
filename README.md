@@ -98,7 +98,7 @@ Good to know:
 - The web interface is still read once at start-up and then once a minute, for the zone names, battery voltage and mains power, which the TCP protocol doesn't provide.
 - It never switches to the web interface on its own. If port 5052 doesn't answer, the last readings are kept for a few checks, then the entities become unavailable, exactly as with the web interface. Each check reconnects.
 - A PIN the panel rejects over TCP is never retried, so the panel can't block it. Fix the PIN under **Configure**.
-- The alarm entity's `transport` attribute shows which connection is in use. To go back, set **Connection** to **Web interface**.
+- The alarm entity's `transport` attribute shows which connection is in use. To go back, set **Connection** to **Web interface**: the bypass switches, the history sensors and a partition 2 found over TCP are then removed, since the web interface can't provide them. Everything else keeps its entity ID.
 - Tested on **AEOLUS v12.0** with **Ixion v1.3.9** (one partition). Two partitions over TCP are tested against the simulator only; reports from two-partition panels are welcome.
 
 Native TCP also adds:
