@@ -38,8 +38,16 @@
         },
         "data_description": {
           "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "transport": "Native TCP polls every 2 seconds. It is used only with one PIN and falls back to the web interface automatically."
+          "transport": "Native TCP follows the status check interval (2 s while it is left at 10 s). Used only with one PIN; falls back to the web interface automatically."
         }
+      }
+    }
+  },
+  "selector": {
+    "transport": {
+      "options": {
+        "http": "Web interface (HTTP)",
+        "tcp": "Native TCP, port 5052 (experimental)"
       }
     }
   }

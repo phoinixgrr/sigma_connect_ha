@@ -5,7 +5,11 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.const import CONF_HOST, CONF_USERNAME, CONF_PASSWORD
 from homeassistant.helpers import config_validation as cv
-from homeassistant.components.persistent_notification import async_create as async_create_notification
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
 from .const import (
     DOMAIN,
@@ -79,11 +83,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input=None):
         if user_input is not None:
-            async_create_notification(
-                self.hass,
-                "Please restart Home Assistant for the Sigma Alarm changes to take effect.",
-                title="Sigma Alarm Integration",
-            )
+            # Saving reloads the integration (see __init__.py), so no restart is needed.
             pin = (user_input.get(CONF_PIN) or "").strip()
             user_input[CONF_PIN] = pin
             user_input[CONF_PARTITION_2_PIN] = user_input.get(CONF_PARTITION_2_PIN, "").strip()
@@ -101,14 +101,15 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             vol.Optional(
                 CONF_UPDATE_INTERVAL,
                 default=opts.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL),
-            ): vol.All(vol.Coerce(float), vol.Range(min=1.0)),
+            ): vol.All(vol.Coerce(float), vol.Range(min=0.1)),
             vol.Optional(
                 CONF_TRANSPORT,
                 default=opts.get(CONF_TRANSPORT, DEFAULT_TRANSPORT),
-            ): vol.In({
-                TRANSPORT_HTTP: "Web interface (HTTP)",
-                TRANSPORT_TCP: "Native TCP, port 5052 (experimental)",
-            }),
+            ): SelectSelector(SelectSelectorConfig(
+                options=[TRANSPORT_HTTP, TRANSPORT_TCP],
+                translation_key=CONF_TRANSPORT,
+                mode=SelectSelectorMode.LIST,
+            )),
             vol.Optional(
                 CONF_ENABLE_ANALYTICS,
                 default=opts.get(CONF_ENABLE_ANALYTICS, DEFAULT_ENABLE_ANALYTICS),
