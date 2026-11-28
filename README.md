@@ -10,32 +10,37 @@
 
 ![Logo with Red Eggs](./images/logo-small.png "Easter Logo")
 
-This custom integration adds support for **Sigma alarm systems**, with the Ixion addon(IP) in Home Assistant.
+This custom integration connects **Sigma alarm panels** with the **Ixion** IP module to Home Assistant. It shows the alarm state, every zone, battery voltage and mains power, and it can arm, stay-arm and disarm the panel.
 
-It communicates with the alarm panel through HTTP requests and HTML parsing (web scraping), providing real-time insight into the panel's status and zones, as well as the ability to arm/disarm the system.
+It talks to the panel in one of two ways, which you choose in the settings:
+
+- **Web interface (HTTP)**, the default: it reads the panel's web pages, as a browser would.
+- **Native TCP** 🚀, experimental: it uses the panel's TCP port 5052, the protocol of Sigma's S-Mobile app, reverse-engineered by [@dimvas243](https://github.com/dimvas243). Much faster: updates every half second by default, and commands are confirmed by the panel directly.
 
 ![Alarm System](./images/alarm.jpg "Sigma Alarm Panel")
 
 ## Features
 
-- **Alarm status**: Armed, Disarmed, or Perimeter Armed
-- **Arming/Disarming**: Full support for Away and Stay modes
-- **Bypassed zones**: Clearly indicates which zones are bypassed
-- **Zone sensors**: Open/Closed state per zone + bypass state
-- **Battery voltage** and **AC power** monitoring
+- **Alarm status**: Disarmed, Armed (away) or Perimeter (stay)
+- **Arming and disarming**: away, stay and disarm
+- **Zone sensors**: open/closed and bypass state for every zone
+- **Bypassed zones**: whether the partition is armed with bypassed zones
+- **Battery voltage** and **mains (AC) power**
 - **Two partitions (optional)**: a second alarm entity and zone sensors for panels with a PIN per partition
+- **Native TCP (optional)**: fast polling over the panel's own protocol
+- **Device information**: panel model, firmware and Ixion module version
 
--![Demo HA Integration](./images/demo.png "Sigma Alarm Demo HA Integration")
+![Demo HA Integration](./images/demo.png "Sigma Alarm Demo HA Integration")
 
 ## Installation
 
-### Option 1: HACS (Recommended)
+### Option 1: HACS (recommended)
 
-1. Go to **HACS > Integrations > ⋯ > Custom Repositories**
+1. Go to **HACS > Integrations > ⋯ > Custom repositories**
 2. Add this repository: `https://github.com/phoinixgrr/sigma_connect_ha`
 3. Category: **Integration**
 4. Click **Add**
-5. Then search for **Sigma Alarm** and install it
+5. Search for **Sigma Alarm** and install it
 
 ### Option 2: Manual
 
@@ -47,177 +52,143 @@ It communicates with the alarm panel through HTTP requests and HTML parsing (web
 1. Go to **Settings > Devices & Services**
 2. Click **Add Integration**
 3. Search for **Sigma Alarm**
-4. Enter your:
-   - Alarm Panel IP address
-   - Username
-   - Password
-   - Alarm PIN – Partition 1 (keypad code), if different from the password
-   - Alarm PIN – Partition 2, only for a second partition (see [Two Partitions](#two-partitions))
+4. Enter:
+   - the alarm panel's IP address
+   - the web interface username and password
+   - **Alarm PIN – Partition 1** (the keypad code), if it differs from the password
+   - **Alarm PIN – Partition 2**, only for a second partition (see [Two partitions](#two-partitions))
+
+The device page shows the panel model, its firmware and the Ixion module version, as reported by the panel:
+
+<img src="./images/device-info.png" alt="Sigma Alarm device info: AEOLUS, firmware 12.0, Ixion 1.3.9" width="450">
 
 ## Settings
 
-After adding the integration, you can go to **Settings → Devices & Services → Sigma Alarm → Configure** to adjust:
+Go to **Settings → Devices & Services → Sigma Alarm → Configure**:
 
 <img src="./images/settings.png" alt="Sigma Alarm settings dialog" width="450">
 
-| Option                   | Default | Description                                                 |
-|--------------------------|:-------:|-------------------------------------------------------------|
-| **Alarm PIN – Partition 1** | —    | Keypad code (if different from web password)                |
-| **Alarm PIN – Partition 2** | —    | Keypad code of a second partition. Leave empty for one partition |
-| **Connection**           | Web interface | Web interface (HTTP), or Native TCP on port 5052 (experimental); see below |
-| **HTTP refresh rate**    | 10 s    | How often the web interface is checked (at least 60 s with a second partition). Used only with the web interface connection |
-| **TCP refresh rate**     | 0.5 s   | How often the panel is checked over native TCP. Used only with the native TCP connection |
-| **Send Analytics**       | On      | Send anonymous usage statistics to help improve the integration |
+| Option | Default | Description |
+|---|:---:|---|
+| **Alarm PIN – Partition 1** | — | Keypad code, if it differs from the web password |
+| **Alarm PIN – Partition 2** | — | Keypad code of a second partition. Leave empty for one partition |
+| **Connection** | Web interface | **Web interface (HTTP)** or **Native TCP** (experimental, see [Native TCP](#native-tcp-experimental)) |
+| **Refresh rate HTTP** | 10 s | How often the panel is checked over the web interface. At least 60 s with a second partition. Ignored with native TCP |
+| **Refresh rate TCP** | 0.5 s | How often the panel is checked over native TCP. Ignored with the web interface |
+| **Send anonymous usage statistics** | On | See [Anonymous analytics](#anonymous-analytics) |
 
-> **Note:** Changes apply as soon as you submit: the integration reloads itself.
+Changes apply as soon as you press **Submit**: the integration reloads itself, no restart needed.
 
-## Two Partitions
+## Native TCP (experimental)
+
+> 🙌 **Kudos to [@dimvas243](https://github.com/dimvas243)** for the breakthrough: they reverse-engineered the native TCP protocol of the Sigma panels, mapped its commands and replies, and built the first working implementation, tested on their own two-partition AEOLUS. Their write-up in [issue #8](https://github.com/phoinixgrr/sigma_connect_ha/issues/8) is what made this connection possible. Thank you!
+
+Set **Connection** to **Native TCP** under **Configure**. The integration then polls the panel over its TCP port 5052 instead of reading its web pages:
+
+- **Fast.** One short request per check, on a connection that stays open. The default refresh rate is 0.5 s.
+- **Direct.** The alarm state comes from the panel as a code, and commands are confirmed by the panel's own reply.
+- **Drop-in.** It uses the PINs you already entered, and every entity keeps its name and entity ID.
+
+Good to know:
+
+- The web interface is still read once at start-up and then once a minute, for the zone names, battery voltage and mains power, which the TCP protocol doesn't provide.
+- It never switches to the web interface on its own. If port 5052 doesn't answer, the last readings are kept for a few checks, then the entities become unavailable, exactly as with the web interface. Each check reconnects.
+- A PIN the panel rejects over TCP is never retried, so the panel can't block it. Fix the PIN under **Configure**.
+- The alarm entity's `transport` attribute shows which connection is in use. To go back, set **Connection** to **Web interface**.
+- Tested on **AEOLUS v12.0** with **Ixion v1.3.9** (one partition). Two partitions over TCP are tested against the simulator only; reports from two-partition panels are welcome.
+
+The protocol is documented in [docs/tcp-protocol.md](docs/tcp-protocol.md), and how it was checked on a real panel in [docs/reverse-engineering.md](docs/reverse-engineering.md).
+
+## Two partitions
 
 For panels where each partition has its own PIN, such as AEOLUS with the Ixion module. Enter the second partition's PIN as **Alarm PIN – Partition 2**, during setup or under **Configure**.
 
 This adds:
 
 - **Sigma Alarm Partition 2**: a second alarm entity, armed and disarmed independently of partition 1
-- Partition 2 alarm status, bypassed zones, and zone status and bypass sensors
+- partition 2 alarm status, bypassed zones, and zone status and bypass sensors
 
-Battery voltage and AC power belong to the whole panel, so they stay single sensors. Partition 1 keeps its existing entities and entity IDs. With the field empty, nothing changes.
+Battery voltage and mains power belong to the whole panel, so they stay single sensors. Partition 1 keeps its existing entities and entity IDs. With the field empty, nothing changes.
 
 Good to know:
 
-- Over the web interface the refresh rate is at least 60 seconds, because each check logs in to both partitions. Over native TCP the TCP refresh rate applies.
+- Over the web interface, the refresh rate is at least 60 seconds, because each check logs in once per partition. Over native TCP the TCP refresh rate applies.
 - Commands queue, so one automation can arm or disarm both partitions at once.
 - A fully armed partition can't switch straight to perimeter mode. Disarm it first.
-- Right after a command, zone sensors can show as unavailable for a few seconds until the next full read.
+- Over the web interface, zone sensors can show as unavailable for a few seconds right after a command, until the next full read.
 
-## Native TCP (experimental)
+## Compatibility
 
-Set **Connection** to **Native TCP** under **Configure**. The integration then talks to the panel's native TCP port (5052, the protocol of Sigma's S-Mobile app) instead of scraping the web pages. It polls at the TCP refresh rate, and commands are confirmed directly. It uses the PINs you already entered, and every entity keeps its name and entity ID.
+| IP module | Panel | Connection |
+|---|---|---|
+| Ixion v1.3.9 | AEOLUS v12.0 | Web interface and native TCP |
+| Ixion v1.3.9 | S-PRO 32 | Web interface |
+| Axion v1.4.0 | S-PRO 64 | Web interface |
+| Ixion v1.4.0 | AEOLUS v11.7, two partitions | Web interface |
 
-- Zone names, battery voltage and AC power still come from the web interface: once at start-up, then once a minute.
-- It never switches to the web interface on its own. If port 5052 doesn't answer, it keeps the last readings and retries, then marks the entities unavailable, as the web interface does. A PIN the panel rejects over TCP is never retried: fix it under **Configure**.
-- The alarm entity's `transport` attribute shows which one is in use. To go back, set **Connection** back to **Web interface**.
-- With a second partition PIN, each poll reads both partitions, logging in with each PIN in turn. This is tested against the simulator only; reports from two-partition panels are welcome.
+⚠️ No guarantees for other models or firmware versions. If yours works (or doesn't), please open an issue.
 
-The protocol is documented in [docs/tcp-protocol.md](docs/tcp-protocol.md). Like the web interface, it is unencrypted: keep the panel on a trusted network.
+Your Home Assistant must be able to reach the panel's IP address. Sigma panels connect to the network through an add-on module: [https://sigmasec.gr/ixion-ip](https://sigmasec.gr/ixion-ip)
 
-## How It Works
+## One session at a time
 
-Sigma does not offer a public or documented API. This integration operates via **HTML scraping**, similar to how you would inspect your alarm panel via your browser.
+The panel allows one session at a time, across the web interface and the TCP port. While the integration is running, opening the panel's web page in a browser logs the integration out (it logs in again on the next check), and the integration logs your browser out in turn.
 
-We reverse-engineered the web interface used by the alarm's IP module:
-- Captured the requests and tokens during login from the browser’s developer tools
-- Reconstructed the flow in Python
-- Submit credentials through encrypted payloads
-- Select partitions and extract real-time data from plain HTML (status, zones, battery, etc.)
+To use the panel's web page for a while, disable the integration in Home Assistant, and enable it again when you're done.
 
-## Notes
+## How it works
 
-- Your Home Assistant instance must be able to communicate with the Alarm IP.
-- Sigma systems support IP connectivity via an additional network module: [https://sigmasec.gr/ixion-ip](https://sigmasec.gr/ixion-ip)
-- Supports **full read/write** functionality:
-  - Arm (Away)
-  - Arm (Stay/Perimeter)
-  - Disarm
-- Tested with **Ixion v1.3.9** and:
-  - **AEOLUS v12.0**
-  - **S-PRO 32**
-- Tested with **Axion v1.4.0** and:
-  - **S-PRO 64**
-- Two partitions tested with **Ixion v1.4.0** and:
-  - **AEOLUS v11.7**
-- ⚠️ No guarantees for other firmware versions.
-- This is still in beta form. Your mileage will vary! 
+Sigma does not publish an API. Both connections were reverse-engineered: the web interface for this integration, the TCP protocol by [@dimvas243](https://github.com/dimvas243) ([#8](https://github.com/phoinixgrr/sigma_connect_ha/issues/8)).
 
-## Security & Token Handling (Deep Dive)
+### Web interface
 
-Sigma alarm systems implement a custom **token-based challenge-response mechanism** during login, along with a **session-based authorization model** for subsequent interactions. Although no public API exists, we reverse-engineered the system by inspecting its web interface and mimicking browser behavior in Python.
+1. **GET /login.html** returns a one-time token in a hidden field (`gen_input`). The page also shows the panel model and firmware (for example `AEOLUS v12.0`) and the Ixion version.
+2. The password is encrypted with that token by the same algorithm the page's JavaScript uses, ported to Python, and submitted with the username. The keypad PIN follows the same way.
+3. The panel issues a session cookie (`SID=...`), used for every later request: selecting the partition, reading the status and zones pages, and the commands.
 
-### Discovery & Reverse Engineering
+The commands are endpoints the web interface doesn't show. We found them by probing common paths after logging in:
 
-Sigma does not document any API. To build this integration, we reverse-engineered its IP module web interface:
+- `/arm.html`: arm (away)
+- `/stay.html`: arm perimeter (stay)
+- `/disarm.html`: disarm
+- `/done.html`: a hidden menu
 
-- Using browser developer tools, we captured traffic to:
-  - Identify the `gen_input` **login token**
-  - Observe the JavaScript-based **encryption algorithm**
-  - Track HTML-based workflows for zone status, PIN entry, and partitions
+![Hidden Menu](./images/hiddenmenu.png "Hidden Menu")
 
-- The JavaScript-based encryption was reverse-engineered and replicated in Python. This allowed us to authenticate programmatically, just like the browser does.
+They answer `200 OK` and run the command for a logged-in session. More may exist; feel free to reach out 😎
 
-### How Login & Token-Based Encryption Works
+### Native TCP
 
-1. **GET /login.html** returns a one-time token in a hidden input field (`gen_input`).
-2. A JavaScript function encrypts the user’s password using that token.
-3. The browser submits:
-   - `username`
-   - `encrypted password` (hex)
-   - `gen_input` (length of encrypted string)
-4. The server verifies the password by reproducing the exact same encryption steps.
+A plain-text, line-based protocol on port 5052: the panel greets with `ID:`, the client sends the date, the panel answers with its firmware version, and the client logs in with the keypad PIN. After that the same connection answers status requests with bit masks for the zones and one state code per partition, and accepts `arm=`, `home=` and `disarm=` commands. Details in [docs/tcp-protocol.md](docs/tcp-protocol.md).
 
-We ported this exact logic to Python to simulate browser behavior headlessly.
+## Security
 
-### Post-Login Session Behavior
+| | Web interface | Native TCP |
+|---|---|---|
+| Encryption (TLS) | ❌ none | ❌ none |
+| Password / PIN on the network | ⚠️ obfuscated with a one-time token, not securely encrypted | ⚠️ PIN sent in plain text |
+| Session protection | ❌ anyone with the cookie can use the session | ❌ anyone on the network path can read the connection |
 
-Once logged in:
+Recommendations:
 
-- The panel issues a **session cookie** (e.g. `SID=...`)
-- This cookie is used for all subsequent interactions (e.g. viewing panel status, arming/disarming)
-- The session remains valid for a period of time, or until logout
-
-⚠️ All control actions depend entirely on this cookie being present and valid.
-
-### Brute-Forcing Hidden Control Endpoints
-
-Sigma's frontend **does not expose** any official control buttons (e.g., arm/disarm). However, after logging in, we began **probing common paths** and discovered undocumented endpoints like:
-
-- `/arm.html` – Arms the system (Away)
-- `/stay.html` – Arms perimeter/stay
-- `/disarm.html` – Disarms the system
-- `/done.html` – Shows a Hidden Menu 
-
--![Hidden Menu](./images/hiddenmenu.png "Hidden Menu")
-
-These endpoints are not visible in the UI, but respond with a `200 OK` and successfully execute the command when accessed by a logged-in session.
-( More may exist, feel free to reachout 😎 ) 
-
-## Security Considerations
-
-| Feature / Mechanism         | Status                            |
-|-----------------------------|------------------------------------|
-| Token replay protection     | ✅ One-time use per login           |
-| Password protection         | ⚠️ Obfuscated, not securely encrypted |
-| HTTPS/TLS                   | ❌ Not supported                    |
-| Session hijack protection   | ❌ Not protected if cookie leaked   |
-| Authenticated API access    | ❌ None — only via UI scraping      |
-
-### Recommendations
-
-- **DO NOT expose your alarm system to the public internet**
-- Keep it on a secure VLAN or local-only network
-- Never trust Sigma’s web interface for critical security boundaries — treat it as legacy
-- Avoid shared/public Wi-Fi unless you’ve isolated communication via VPN or encrypted tunneling
-
-##  Note on Web Interface Conflicts
-
-While the Sigma integration is active and connected in Home Assistant, the alarm panel's web interface (login.html) may continuously log you out or prevent login. This is most likely due to the panel allowing only one active session per set of credentials.
-
-To access the alarm’s web interface manually, **you will need to temporarily disable the Sigma integration in Home Assistant**. Once you're done using the web interface, you can re-enable the integration. 
+- **Do not expose your alarm panel to the internet.**
+- Keep it on a trusted local network or a separate VLAN.
+- Treat both interfaces as legacy: don't rely on them as a security boundary.
+- Avoid shared or public Wi-Fi unless the traffic goes through a VPN.
 
 ## Feedback
 
-Found a bug or need a feature? Open an issue or PR in the [GitHub repository](https://github.com/phoinixgrr/sigma_connect_ha)
+Found a bug or need a feature? Open an issue or a pull request in the [GitHub repository](https://github.com/phoinixgrr/sigma_connect_ha).
 
-## 🐣 Easter Egg
+## 🐣 Easter egg
 
-This project was developed as a hobby project during **Greek Easter 2025** — which is why you might notice a few symbolic red Easter eggs baked into the logo 🥚🇬🇷.
+This project was developed as a hobby project during **Greek Easter 2025**, which is why you might notice a few red Easter eggs in the logo 🥚🇬🇷. A little nod to the timing, and a reminder that tech and tradition can happily coexist ✨
 
-It’s a little nod to the timing of the project and a reminder that tech and tradition can happily coexist ✨
+## Anonymous analytics
 
-## Anonymous Analytics
+The integration can send a one-time anonymous report with basic system and configuration information (no personal data) to help improve it. Turn it off anytime with **Send anonymous usage statistics** in the settings.
 
-This integration can optionally send a one-time anonymous report with basic system and config info (no personal data) to help improve the integration.
-Disable it anytime from the "Enable analytics reporting" option in settings.
-
-## Development & Testing
+## Development & testing
 
 ### Running the tests
 
@@ -230,21 +201,20 @@ pytest tests/
 
 ### Simulated panel
 
-`tests/simulator` contains a fake Sigma panel that runs on your machine over HTTP. It mimics what the integration relies on: the one-time login token with the encrypted password and PIN, the `SID` session cookie, one active session at a time, the status and zone pages, and the arm, disarm and stay endpoints. It has two styles:
+`tests/simulator` contains a fake Sigma panel that runs on your machine. Its web interface mimics what the integration relies on: the one-time login token with the encrypted password and PIN, the `SID` session cookie, one active session at a time, the status and zone pages, and the arm, disarm and stay endpoints. It has two styles:
 
-- `classic`: one PIN, partitions selected through `part.cgi`.
-- `pin_scoped`: one PIN per partition (Aeolus style).
+- `classic`: one PIN, partitions selected through `part.cgi`
+- `pin_scoped`: one PIN per partition (AEOLUS style)
 
-The end-to-end tests run the real coordinator, client, sensors and alarm entities against it:
+`tests/simulator/tcp_panel.py` adds the native TCP port to the same fake panel, sharing its partitions, zones, PINs and the one-session rule.
+
+The end-to-end tests run the real coordinator, clients, sensors and alarm entities against it:
 
 - `tests/test_simulated_single_pin.py` records the exact requests and entities of a single-partition setup. If a change makes one of these tests fail, it changes behaviour for single-partition users, so make sure that's intended.
 - `tests/test_simulated_two_pin.py` covers two-partition (two PIN) setups.
+- `tests/test_native_tcp.py` covers the TCP protocol and the native TCP connection, with one and two partitions.
 
-```bash
-pytest tests/test_simulated_single_pin.py tests/test_simulated_two_pin.py -v
-```
-
-The simulator's pages are synthetic: they follow what the integration's parsers expect, not pages captured from real firmware. Passing tests mean the integration's logic is right, not that a specific panel or firmware version works.
+The simulator's pages and replies are synthetic: they follow what the integration's parsers expect (and, for TCP, what was seen on a real panel). Passing tests mean the integration's logic is right, not that a specific panel or firmware version works.
 
 ### Trying the integration without a panel
 
@@ -253,15 +223,19 @@ python -m tests.simulator                    # one partition, PIN 1234
 python -m tests.simulator --mode pin_scoped  # two partitions, PINs 1234 and 5678
 ```
 
-Add the integration in a development Home Assistant using the IP address of the machine running the simulator, username `admin`, password `secret` and PIN `1234` (and `5678` as Alarm PIN – Partition 2 for two partitions). The integration always connects to port 5053, so keep the default port. Anonymous analytics are on by default; turn them off in the integration options if you don't want test runs counted.
+Add the integration in a development Home Assistant using the IP address of the machine running the simulator, username `admin`, password `secret` and PIN `1234` (and `5678` as Alarm PIN – Partition 2 for two partitions). The integration always connects to port 5053, so keep the default port. The standalone simulator serves the web interface only, so keep **Connection** on **Web interface**. Anonymous analytics are on by default; turn them off in the settings if you don't want test runs counted.
 
 At the simulator's prompt you can change things as if from the keypad (`arm 1`, `open 1 2`), end the session (`expire`), or cause faults (`empty 2` for an empty zone table, `ignore 1` to ignore the next command, `fail zones.html 3` for HTTP 500s). `status` shows the current state.
 
 ### Reproducing a bug
 
-`FakePanel` has switches for common failures: `expire_sessions()`, `empty_zones`, `ignore_commands`, `fail_requests` and `holding_commands()` (a slow panel). Use them to turn a reported problem into a test; the existing simulator tests show how.
+`FakePanel` has switches for common failures: `expire_sessions()`, `empty_zones`, `ignore_commands`, `fail_requests` and `holding_commands()` (a slow panel). `FakeTcpPanel` has `refuse_commands`, `drop_after_command` and `kick()`. Use them to turn a reported problem into a test; the existing tests show how.
 
-## ☕ Support My Work
+### Probing a panel's TCP port
+
+`tools/tcp_probe.py` reads a panel's status over port 5052 without being able to change anything: it only sends the login and read commands. See [docs/reverse-engineering.md](docs/reverse-engineering.md).
+
+## ☕ Support my work
 
 If you find this project helpful and want to support my work, feel free to donate via PayPal:
 
