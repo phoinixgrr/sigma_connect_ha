@@ -232,8 +232,10 @@ class SigmaCoordinator(DataUpdateCoordinator):
         if self.tcp.connected:
             return self.tcp.status(1)
         if self.client._session_authenticated:
-            # One session at a time: leave the web interface before logging in over TCP.
+            # One session at a time: leave the web interface before logging in over TCP,
+            # and give the panel a moment, or the TCP login times out.
             self.client.logout()
+            time.sleep(WEB_AFTER_TCP_DELAY)
         status = self.tcp.status(1)
         if not self._tcp_logged:
             self._tcp_logged = True
