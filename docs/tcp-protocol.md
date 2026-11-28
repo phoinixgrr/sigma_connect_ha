@@ -62,7 +62,7 @@ The panel reports errors as a line starting with `ERROR:`. The fork treats these
 | `unique` | `UNIQUE=<identifier>` | **fork** |
 | `event_from=N,START`, `action_from=N,START` | One page of the event or action history, from index START | **fork** |
 | `events=N,DD-MM-YYYY`, `actions=N,DD-MM-YYYY` | One page of history for a day | **fork** |
-| `arm=N`, `home=N`, `disarm=N` | Arm, stay-arm or disarm partition N; replies with a status block | **fork**, not tested here |
+| `arm=N`, `home=N`, `disarm=N` | Arm, stay-arm or disarm partition N; replies with a status block | **live** |
 | `bypass_on=Z`, `bypass_off=Z` | Bypass zone Z, or remove the bypass | **fork**, not tested here |
 
 There is no "arm all" command in the fork. The cloud app arms partitions one by one.
@@ -146,19 +146,20 @@ One line per zone: the number, a space or tab, then the name, which can be empty
 
 ### Partition state byte (`PART`)
 
-Confirmed so far: `00` is disarmed. **live**
+Confirmed on firmware 12.0 by arming from Home Assistant over TCP and checking each value against the web
+interface. **live**
 
-Everything else is open, and the two sources disagree:
+| Byte | State |
+|---|---|
+| `00` | Disarmed |
+| `08` | Armed (away) |
+| `0A` | Stay (perimeter) armed |
 
-- **fork**: bit `0x20` = alarm triggered. Low four bits: 0 and 1 = disarmed; 2, 3, 6, 7, 8 and 9 = armed;
-  anything else = stay (perimeter) armed.
-- **app**: the cloud gives each partition a three-character code, and the app reads it as `000` = disarmed;
-  `001`, `011`, `100` = armed; `010`, `101`, `110`, `111` = stay armed. Its buttons send `001` to arm, `010` to
-  stay-arm and `000` to disarm. A separate `alarm` flag (`"1"`) marks an alarm in progress.
+These match the fork's decoding, **fork**: bit `0x20` = alarm triggered; low four bits 0 and 1 = disarmed; 2, 3,
+6, 7, 8 and 9 = armed; anything else = stay armed. Triggered and the other values are not confirmed here.
 
-If the cloud's code is the low three bits of `PART`, the fork misreads 1, 2, 4, 6 and 7. That is not proven: the
-cloud may use its own numbering. Settling it needs a status read while a partition is armed and while it is
-stay-armed, which can be done read-only when the alarm is armed anyway (see [Open questions](#open-questions)).
+The S-Mobile Cloud app's three-character codes (`000` disarmed, `001` armed, `010` stay, and so on) are the
+cloud's own numbering, not this byte. **app**
 
 ## History
 
@@ -191,12 +192,10 @@ The status block has no battery voltage or mains power field. The web interface 
 
 ## Open questions
 
-1. **`PART` values when armed and stay-armed.** Next time the alarm is armed normally, take one read-only status
-   read with `tools/tcp_probe.py` and note what the keypad shows. Repeat for stay. This settles which decoding is
-   right without arming anything from here.
+1. `PART` values for a triggered alarm, exit and entry delays.
 2. `PGM`, `TEMP` and `THERM` encodings.
 3. Whether a PIN that reaches several partitions sees them all through `partition=N`.
-4. History, `unique` and all control commands on firmware 12.0.
+4. History, `unique` and zone bypass on firmware 12.0. (`arm=1`, `home=1` and `disarm=1` are confirmed.)
 5. Whether the panel ever sends anything unasked. The fork saw nothing while listening.
 
 ## How the integration uses it
