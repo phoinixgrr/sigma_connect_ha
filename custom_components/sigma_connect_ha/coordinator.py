@@ -150,6 +150,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._tcp_states = {}            # state byte -> status, as confirmed on the web interface
         self._tcp_sent = False
         self._tcp_logged = False
+        self._stopped = False
         self._probed_firmware = None
         if not second_pin and opts.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) == TRANSPORT_TCP:
             self.transport = "tcp"
@@ -200,13 +201,15 @@ class SigmaCoordinator(DataUpdateCoordinator):
             except Exception as ex:
                 last = ex
                 _LOGGER.warning("Attempt %d failed: %s", i, ex)
-                if self._tcp_blocked:
+                if self._tcp_blocked or self._stopped:
                     break  # retrying cannot help, and must not reach the panel
                 if i < self.max_total_attempts:
                     time.sleep(sigma_client.RETRY_BACKOFF_FACTOR * (2 ** (i - 1)))
         raise UpdateFailed(f"All fetch attempts failed: {last}")
 
     def _fetch(self):
+        if self._stopped:
+            raise UpdateFailed("Sigma: unloaded")
         if len(self.partition_ids) == 2:
             return self._fetch_partitions()
         if self.tcp is None or self._web is None:
@@ -361,6 +364,12 @@ class SigmaCoordinator(DataUpdateCoordinator):
     def close_tcp(self):
         if self.tcp is not None:
             self.tcp.close()
+
+    def stop(self):
+        """On unload: a poll still running must not reconnect and fight the new instance."""
+        self._stopped = True
+        if self.tcp is not None:
+            self.tcp.stop()
 
     # ------------------------------------------------------------------ actions
 

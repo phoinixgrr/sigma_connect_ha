@@ -135,6 +135,7 @@ class SigmaTcpClient:
         self._pin = pin
         self._sock: socket.socket | None = None
         self._buffer = b""
+        self._stopped = False
         self.firmware: str | None = None
 
     @staticmethod
@@ -144,6 +145,11 @@ class SigmaTcpClient:
     @property
     def connected(self) -> bool:
         return self._sock is not None
+
+    def stop(self) -> None:
+        """Close for good: the integration is unloading, so never connect again."""
+        self._stopped = True
+        self.close()
 
     def close(self) -> None:
         sock, self._sock, self._buffer = self._sock, None, b""
@@ -219,6 +225,8 @@ class SigmaTcpClient:
     def connect(self) -> TcpStatus:
         """Open the connection and log in; returns the login status block."""
         self.close()
+        if self._stopped:
+            raise TcpError("Stopped")
 
         def login():
             self._sock = socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT)

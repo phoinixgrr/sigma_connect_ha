@@ -346,6 +346,20 @@ async def test_dropped_connection_reconnects_in_the_same_poll(sim_panel, sim_tcp
     assert sim_panel.requests == []
 
 
+async def test_unloaded_instance_never_reconnects(sim_panel, sim_tcp_factory, no_backoff):
+    # After a reload, the old instance's last poll must not fight the new one.
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    logins = tcp.logins
+    sim.coordinator.stop()
+    sim_panel.clear_log()
+
+    await sim.coordinator._async_update_data()  # last data, or UpdateFailed: either way no I/O
+    assert tcp.logins == logins
+    assert _web_reads(sim_panel) == []
+
+
 async def test_command_while_tcp_is_down_is_an_error(sim_panel, sim_tcp_factory):
     tcp = sim_tcp_factory(sim_panel)
     sim = await start_integration(sim_panel, tcp=tcp)
