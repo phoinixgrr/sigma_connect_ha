@@ -201,14 +201,15 @@ The status block has no battery voltage or mains power field. The web interface 
 
 ## How the integration uses it
 
-From version 1.4.0 the integration can use this port for entries with one PIN, when **Connection** is set to
-**Native TCP** (the default is the web interface). This is experimental. In either mode it reads the firmware
-version from the greeting once at start-up, without logging in, and shows it on the device.
+From version 1.4.0 the integration can use this port when **Connection** is set to
+**Native TCP** (the default is the web interface). This is experimental. In TCP mode it also reads the firmware
+version from the greeting at start-up, without logging in, and shows it on the device. Web-only entries never
+connect to this port.
 
 - It logs in with the alarm PIN already configured (or the web password when no PIN is set, as on the web
   interface). A PIN that is not all digits is never sent. A rejected PIN is never retried.
 - The first poll after start-up is over the web interface, for the zone names, battery voltage and mains power.
-  After that, polls use `partition=1` over TCP at the configured polling interval, one attempt each: the next
+  After that, polls use `partition=1` over TCP at the TCP refresh rate, one attempt each: the next
   poll is the retry. Once a minute the integration closes TCP, waits a second (the panel needs it to switch
   sessions), logs in to the web interface once, reads the zones page (again, up to three times, if it comes back
   incomplete), logs out, waits a second and logs in over TCP again.
@@ -221,5 +222,7 @@ version from the greeting once at start-up, without logging in, and shows it on 
 - Arm, stay and disarm use `arm=1`, `home=1` and `disarm=1`. Each command is sent at most once; the integration
   then reads the state for up to 15 seconds. If the connection drops after sending, it does not send again. An
   `ERROR:` reply, such as open zones, and a command while TCP is down, are shown as errors in Home Assistant.
-- Entries with a second partition PIN always use the web interface.
+- With a second partition PIN, each poll reads both partitions, starting with the PIN already logged in and then
+  logging in with the other one (one PIN switch per poll, with a one-second pause). Commands are sent on a
+  session with that partition's PIN. Not yet tested on a two-partition panel.
 - The alarm entity shows the connection in its `transport` attribute (and `firmware` over TCP).

@@ -146,6 +146,18 @@ class SigmaTcpClient:
     def connected(self) -> bool:
         return self._sock is not None
 
+    @property
+    def pin(self) -> str:
+        return self._pin
+
+    def use_pin(self, pin: str) -> bool:
+        """Log in with ``pin`` from the next connection on. True when that is a change."""
+        if pin == self._pin:
+            return False
+        self.close()
+        self._pin = pin
+        return True
+
     def stop(self) -> None:
         """Close for good: the integration is unloading, so never connect again."""
         self._stopped = True

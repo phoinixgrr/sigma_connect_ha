@@ -141,12 +141,12 @@ async def test_polls_over_tcp_without_web_requests(sim_panel, sim_tcp_factory):
     assert _web_requests(sim_panel) == []
     assert sim.entity("Sigma Zone 1 - Front Door Status").native_value == "Open"
     assert sim.entity("Sigma Battery Voltage").native_value == 13.5
-    assert sim.coordinator.update_interval.total_seconds() == 10  # the configured interval
+    assert sim.coordinator.update_interval.total_seconds() == 0.5  # the TCP default
 
 
 async def test_configured_interval_is_used(sim_panel, sim_tcp_factory):
     sim = await start_integration(sim_panel, tcp=sim_tcp_factory(sim_panel),
-                                  options={"update_interval": 0.4})
+                                  options={"tcp_update_interval": 0.4, "update_interval": 10})
     await sim.refresh()
     assert sim.coordinator.transport == "tcp"
     assert sim.coordinator.update_interval.total_seconds() == 0.4
@@ -340,7 +340,7 @@ def no_backoff(monkeypatch):
 async def test_rejected_pin_is_never_retried_and_never_uses_the_web(sim_panel, sim_tcp_factory, no_backoff):
     tcp = sim_tcp_factory(sim_panel)
     sim = await start_integration(sim_panel, tcp=tcp)
-    sim.coordinator.tcp._pin = "9999"
+    sim.coordinator._tcp_pins["1"] = "9999"
     sim_panel.clear_log()
 
     for _ in range(4):
@@ -451,10 +451,99 @@ async def test_web_is_the_default(sim_panel, sim_tcp_factory, options):
     assert tcp.logins == 0
 
 
-async def test_two_pin_entries_stay_on_the_web(sim_panel_factory, sim_tcp_factory):
+# ---------------------------------------------------------------------- two partitions
+
+
+async def _two_pin(sim_panel_factory, sim_tcp_factory, **options):
+    panel = sim_panel_factory(mode="pin_scoped")
+    tcp = sim_tcp_factory(panel, state_bytes={DISARMED: 0x00, ARMED: 0x08, PERIMETER: 0x0A})
+    sim = await start_integration(panel, tcp=tcp, options={"partition_2_pin": "5678", **options})
+    await sim.refresh()
+    return panel, tcp, sim
+
+
+async def test_two_pin_entities_are_identical_with_tcp(sim_panel_factory, sim_tcp_factory):
+    web_panel = sim_panel_factory(mode="pin_scoped")
+    web_only = await start_integration(web_panel, options={"partition_2_pin": "5678"})
+    await web_only.refresh()
+    _, _, with_tcp = await _two_pin(sim_panel_factory, sim_tcp_factory)
+    assert with_tcp.coordinator.transport == "tcp"
+    assert with_tcp.snapshot() == web_only.snapshot()
+
+
+async def test_two_pin_polls_both_partitions_over_tcp(sim_panel_factory, sim_tcp_factory):
+    panel, tcp, sim = await _two_pin(sim_panel_factory, sim_tcp_factory)
+    panel.clear_log()
+    logins = tcp.logins
+    panel.partitions["2"].zones[0].open = True  # zone 5, Garage
+
+    await sim.refresh()
+    await sim.refresh()
+    assert _web_reads(panel) == []
+    assert sim.entity("Sigma Partition 2 Zone 5 - Garage Status").native_value == "Open"
+    # Each poll starts with the PIN already logged in, so it switches once.
+    assert tcp.logins == logins + 2
+    assert "code=****" in tcp.received
+
+
+async def test_two_pin_tcp_keeps_the_configured_interval(sim_panel_factory, sim_tcp_factory):
+    _, _, sim = await _two_pin(sim_panel_factory, sim_tcp_factory, tcp_update_interval=2)
+    assert sim.coordinator.update_interval.total_seconds() == 2
+
+
+async def test_two_pin_web_keeps_the_60_second_floor(sim_panel_factory):
+    panel = sim_panel_factory(mode="pin_scoped")
+    sim = await start_integration(panel, options={"partition_2_pin": "5678", "update_interval": 2})
+    assert sim.coordinator.update_interval.total_seconds() == 60
+
+
+async def test_two_pin_commands_go_to_the_right_partition(sim_panel_factory, sim_tcp_factory):
+    panel, tcp, sim = await _two_pin(sim_panel_factory, sim_tcp_factory)
+    second = sim.alarm_panels[1]
+    panel.clear_log()
+
+    await second.async_alarm_arm_away()
+    await sim.settle()
+    assert tcp.commands == ["arm=2"]
+    assert panel.state("2") == ARMED and panel.state("1") == DISARMED
+    assert second.alarm_state.value == "armed_away"
+    assert sim.alarm.alarm_state.value == "disarmed"
+
+    await sim.alarm.async_alarm_arm_home()
+    await sim.settle()
+    assert tcp.commands == ["arm=2", "home=1"]
+    assert sim.alarm.alarm_state.value == "armed_home"
+    assert _web_reads(panel) == [] and panel.commands == []
+
+
+async def test_two_pin_armed_to_stay_needs_a_disarm_first(sim_panel_factory, sim_tcp_factory):
+    panel, tcp, sim = await _two_pin(sim_panel_factory, sim_tcp_factory)
+    second = sim.alarm_panels[1]
+    await second.async_alarm_arm_away()
+    await sim.settle()
+
+    with pytest.raises(HomeAssistantError, match="Disarm it manually first"):
+        await second.async_alarm_arm_home()
+    await sim.settle()
+    assert tcp.commands == ["arm=2"]
+
+
+async def test_two_pin_wrong_second_pin_is_never_retried(sim_panel_factory, sim_tcp_factory, no_backoff):
+    panel, tcp, sim = await _two_pin(sim_panel_factory, sim_tcp_factory)
+    sim.coordinator._tcp_pins["2"] = "9999"
+    rejected = tcp.rejected_logins
+    for _ in range(3):
+        try:
+            await sim.refresh()
+        except UpdateFailed:
+            pass
+    assert tcp.rejected_logins == rejected + 1
+
+
+async def test_two_pin_web_mode_stays_on_the_web(sim_panel_factory, sim_tcp_factory):
     panel = sim_panel_factory(mode="pin_scoped")
     tcp = sim_tcp_factory(panel)
-    sim = await start_integration(panel, tcp=tcp, options={"partition_2_pin": "5678"})
+    sim = await start_integration(panel, options={"partition_2_pin": "5678"})
     await sim.refresh()
     assert sim.coordinator.tcp is None
     assert tcp.logins == 0

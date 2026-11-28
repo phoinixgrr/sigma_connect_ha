@@ -292,6 +292,7 @@ def sim_tcp_factory(monkeypatch):
     from tests.simulator.tcp_panel import FakeTcpPanel
 
     monkeypatch.setattr(coordinator, "WEB_AFTER_TCP_DELAY", 0)
+    monkeypatch.setattr(coordinator, "TCP_PIN_SWITCH_DELAY", 0)
 
     started = []
 

@@ -64,8 +64,9 @@ After adding the integration, you can go to **Settings → Devices & Services �
 |--------------------------|:-------:|-------------------------------------------------------------|
 | **Alarm PIN – Partition 1** | —    | Keypad code (if different from web password)                |
 | **Alarm PIN – Partition 2** | —    | Keypad code of a second partition. Leave empty for one partition |
-| **Polling Interval**     | 10 s    | How often Home Assistant checks the panel status, over either connection (at least 60 s with a second partition) |
-| **Connection**           | Web interface | Web interface (HTTP), or Native TCP on port 5052 (experimental, one PIN only); see below |
+| **Connection**           | Web interface | Web interface (HTTP), or Native TCP on port 5052 (experimental); see below |
+| **HTTP refresh rate**    | 10 s    | How often the web interface is checked (at least 60 s with a second partition). Shown when the connection is the web interface |
+| **TCP refresh rate**     | 0.5 s   | How often the panel is checked over native TCP. Shown when the connection is native TCP |
 | **Send Analytics**       | On      | Send anonymous usage statistics to help improve the integration |
 
 > **Note:** Changes apply as soon as you submit: the integration reloads itself.
@@ -83,19 +84,19 @@ Battery voltage and AC power belong to the whole panel, so they stay single sens
 
 Good to know:
 
-- The polling interval is at least 60 seconds, because each check reads both partitions.
+- Over the web interface the refresh rate is at least 60 seconds, because each check logs in to both partitions. Over native TCP the TCP refresh rate applies.
 - Commands queue, so one automation can arm or disarm both partitions at once.
 - A fully armed partition can't switch straight to perimeter mode. Disarm it first.
 - Right after a command, zone sensors can show as unavailable for a few seconds until the next full read.
 
 ## Native TCP (experimental)
 
-Set **Connection** to **Native TCP** under **Configure**. With one PIN, the integration then talks to the panel's native TCP port (5052, the protocol of Sigma's S-Mobile app) instead of scraping the web pages. It polls at your polling interval, and commands are confirmed directly. It uses the PIN you already entered, and every entity keeps its name and entity ID.
+Set **Connection** to **Native TCP** under **Configure**. The integration then talks to the panel's native TCP port (5052, the protocol of Sigma's S-Mobile app) instead of scraping the web pages. It polls at the TCP refresh rate, and commands are confirmed directly. It uses the PINs you already entered, and every entity keeps its name and entity ID.
 
 - Zone names, battery voltage and AC power still come from the web interface: once at start-up, then once a minute.
 - It never switches to the web interface on its own. If port 5052 doesn't answer, it keeps the last readings and retries, then marks the entities unavailable, as the web interface does. A PIN the panel rejects over TCP is never retried: fix it under **Configure**.
 - The alarm entity's `transport` attribute shows which one is in use. To go back, set **Connection** back to **Web interface**.
-- Entries with a second partition PIN always use the web interface.
+- With a second partition PIN, each poll reads both partitions, logging in with each PIN in turn. This is tested against the simulator only; reports from two-partition panels are welcome.
 
 The protocol is documented in [docs/tcp-protocol.md](docs/tcp-protocol.md). Like the web interface, it is unencrypted: keep the panel on a trusted network.
 
