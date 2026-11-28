@@ -4,6 +4,7 @@ import re
 import time
 import asyncio
 
+from bs4 import BeautifulSoup
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.const import CONF_HOST, CONF_USERNAME, CONF_PASSWORD
@@ -50,9 +51,9 @@ from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 
 DESIRED_STATE = {"arm": "Armed", "disarm": "Disarmed", "stay": "Armed Perimeter"}
-WEB_AFTER_TCP_ATTEMPTS = 3
 KNOWN_STATE_BYTES = {0x00: "Disarmed", 0x08: "Armed", 0x0A: "Armed Perimeter"}
-WEB_AFTER_TCP_DELAY = 1.0  # seconds; doubled, tripled on the retries
+WEB_READ_ATTEMPTS = 3      # reads of the zones page within one web session
+WEB_AFTER_TCP_DELAY = 1.0  # seconds the panel needs to switch between TCP and the web
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -261,18 +262,17 @@ class SigmaCoordinator(DataUpdateCoordinator):
         The web page also shows the state, so compare it with the TCP state byte for free.
         """
         self.tcp.close()
+        time.sleep(WEB_AFTER_TCP_DELAY)  # the panel needs a moment to switch sessions
         web = None
         try:
-            web = self._fetch_web_after_tcp()
+            web = self._read_web_once()
         except Exception as err:
-            if self._web is None:
-                raise
             # Keep the last battery and mains readings; try again in a minute.
             self._web_at = time.monotonic() - max(TCP_WEB_REFRESH - 60, 0)
-            _LOGGER.warning("Sigma web refresh failed, keeping the last readings: %s", err)
-        finally:
-            self.client.logout()
-        after = self._tcp_status_after_web()
+            _LOGGER.warning("Sigma web read failed, keeping the last readings: %s", err)
+        time.sleep(WEB_AFTER_TCP_DELAY)
+        # One attempt: if the panel is not ready yet, this poll fails and the next reconnects.
+        after = self._tcp_status()
         if web is not None:
             value = after.part_byte(1)
             if value == before.part_byte(1):
@@ -281,32 +281,33 @@ class SigmaCoordinator(DataUpdateCoordinator):
                 _LOGGER.debug("State byte changed during the web read; not comparing it")
         return after
 
-    def _fetch_web_after_tcp(self):
-        """Right after a TCP session the panel can serve incomplete pages: wait, then retry."""
-        error = None
-        for attempt in range(WEB_AFTER_TCP_ATTEMPTS):
-            time.sleep(WEB_AFTER_TCP_DELAY * (1 + attempt))
-            try:
-                return self._fetch_web()
-            except Exception as err:
-                error = err
-                _LOGGER.debug("Web read after TCP failed (%d/%d): %s",
-                              attempt + 1, WEB_AFTER_TCP_ATTEMPTS, err)
-        raise error
+    def _read_web_once(self):
+        """One login, up to WEB_READ_ATTEMPTS reads of the zones page in that session, one logout.
 
-    def _tcp_status_after_web(self):
-        """The panel can take a few seconds to accept TCP again after a web session."""
-        for attempt in range(WEB_AFTER_TCP_ATTEMPTS):
-            time.sleep(WEB_AFTER_TCP_DELAY * (1 + attempt))
-            try:
-                return self._tcp_status()
-            except (TcpAuthError, TcpPartitionError):
-                raise
-            except (TcpError, OSError) as err:
-                if attempt == WEB_AFTER_TCP_ATTEMPTS - 1:
-                    raise
-                _LOGGER.debug("TCP login after the web read failed (%d/%d): %s",
-                              attempt + 1, WEB_AFTER_TCP_ATTEMPTS, err)
+        Right after a TCP session the panel sometimes serves an incomplete page; reading it
+        again in the same session is cheap, logging in again is not.
+        """
+        client = self.client
+        try:
+            client.login()
+            for attempt in range(WEB_READ_ATTEMPTS):
+                soup = client.select_partition()
+                response = client.session.get(
+                    f"{client.base_url}/{client._extract_zones_url(soup)}",
+                    headers={"Referer": f"{client.base_url}/part.cgi"},
+                    timeout=5,
+                )
+                response.raise_for_status()
+                try:
+                    return self._store_web(client.parse_zones_html(BeautifulSoup(response.text, "html.parser")))
+                except ValueError:
+                    if attempt == WEB_READ_ATTEMPTS - 1:
+                        raise
+                    _LOGGER.debug("Incomplete web page; reading it again (%d/%d)",
+                                  attempt + 2, WEB_READ_ATTEMPTS)
+                    time.sleep(WEB_AFTER_TCP_DELAY)
+        finally:
+            client.logout()
 
     def _learn(self, value, status):
         """Compare the state on the web page with what the TCP byte decodes to."""
@@ -447,7 +448,9 @@ class SigmaCoordinator(DataUpdateCoordinator):
     # ------------------------------------------------------------------ web interface
 
     def _fetch_web(self):
-        data = self.client.safe_get_status()
+        return self._store_web(self.client.safe_get_status())
+
+    def _store_web(self, data):
         parsed, bypass = self.client.parse_alarm_status(data.get("alarm_status"))
         if not parsed or data.get("battery_volt") is None or not data.get("zones"):
             raise ValueError("Incomplete data")

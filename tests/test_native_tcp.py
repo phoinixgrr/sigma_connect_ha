@@ -190,31 +190,44 @@ async def test_battery_is_refreshed_from_the_web(sim_panel, sim_tcp_factory, mon
     assert sim.coordinator.transport == "tcp"
 
 
-async def test_web_read_after_tcp_is_retried(sim_panel, sim_tcp_factory, monkeypatch, caplog):
-    # On the real panel the first web read right after a TCP session came back incomplete.
+async def test_incomplete_web_page_is_reread_in_the_same_session(sim_panel, sim_tcp_factory, monkeypatch, caplog):
+    # On the real panel the first web page after a TCP session was sometimes incomplete.
     sim = await start_integration(sim_panel, tcp=sim_tcp_factory(sim_panel))
     await sim.refresh()
     sim_panel.battery_volt = 12.2
     monkeypatch.setattr(coordinator_module, "TCP_WEB_REFRESH", 0)
-    real = sim.coordinator._fetch_web
+    client = sim.coordinator.client
+    real = client.parse_zones_html
     calls = []
 
-    def flaky():
+    def flaky(soup):
         calls.append(1)
-        if len(calls) == 1:
-            raise ValueError("Incomplete data")
-        return real()
+        data = real(soup)
+        return {**data, "zones": []} if len(calls) == 1 else data
 
-    monkeypatch.setattr(sim.coordinator, "_fetch_web", flaky)
+    monkeypatch.setattr(client, "parse_zones_html", flaky)
+    sim_panel.clear_log()
     await sim.refresh()
     assert len(calls) == 2
+    assert sim_panel.requests.count(("POST", "login.html")) == 1  # one login for both reads
     assert sim.entity("Sigma Battery Voltage").native_value == 12.2
-    assert "web refresh failed" not in caplog.text
+    assert "web read failed" not in caplog.text
     assert sim.coordinator.transport == "tcp"
 
 
-async def test_tcp_login_after_the_web_read_is_retried(sim_panel, sim_tcp_factory, monkeypatch):
-    # On the real panel the TCP login right after a web session once timed out.
+async def test_failed_web_read_keeps_the_readings_and_polling_goes_on(sim_panel, sim_tcp_factory, monkeypatch):
+    sim = await start_integration(sim_panel, tcp=sim_tcp_factory(sim_panel))
+    await sim.refresh()
+    monkeypatch.setattr(coordinator_module, "TCP_WEB_REFRESH", 0)
+    monkeypatch.setattr(sim.coordinator, "_read_web_once", lambda: (_ for _ in ()).throw(ValueError("down")))
+    sim_panel.partitions["1"].zones[0].open = True
+    await sim.refresh()
+    assert sim.entity("Sigma Battery Voltage").native_value == 13.5
+    assert sim.entity("Sigma Zone 1 - Front Door Status").native_value == "Open"
+    assert sim.coordinator._consecutive_failures == 0
+
+
+async def test_tcp_login_after_the_web_read_is_not_retried_in_the_poll(sim_panel, sim_tcp_factory, monkeypatch):
     sim = await start_integration(sim_panel, tcp=sim_tcp_factory(sim_panel))
     await sim.refresh()
     monkeypatch.setattr(coordinator_module, "TCP_WEB_REFRESH", 0)
@@ -222,15 +235,18 @@ async def test_tcp_login_after_the_web_read_is_retried(sim_panel, sim_tcp_factor
     calls = []
 
     def slow_after_web(partition=1):
-        calls.append(sim.coordinator.tcp.connected)
+        calls.append(1)
         if len(calls) == 2:  # the first login after the web read
             raise TcpError("timed out")
         return real(partition)
 
     monkeypatch.setattr(sim.coordinator.tcp, "status", slow_after_web)
-    await sim.refresh()
-    assert len(calls) == 3
-    assert sim.coordinator.transport == "tcp"
+    await sim.refresh()  # fails, keeps the last data
+    assert len(calls) == 2
+    assert sim.coordinator._consecutive_failures == 1
+    monkeypatch.setattr(coordinator_module, "TCP_WEB_REFRESH", 60)
+    await sim.refresh()  # the next poll reconnects
+    assert sim.coordinator._consecutive_failures == 0
 
 
 # ---------------------------------------------------------------------- commands

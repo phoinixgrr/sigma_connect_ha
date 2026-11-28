@@ -208,12 +208,13 @@ version from the greeting once at start-up, without logging in, and shows it on 
 - It logs in with the alarm PIN already configured (or the web password when no PIN is set, as on the web
   interface). A PIN that is not all digits is never sent. A rejected PIN is never retried.
 - The first poll after start-up is over the web interface, for the zone names, battery voltage and mains power.
-  After that, polls use `partition=1` over TCP at the configured polling interval. The web interface is read
-  again every minute for battery and mains power: the integration closes TCP, waits a second, reads the web
-  pages, logs out, and logs in over TCP again, retrying each step up to three times because the panel needs a
-  moment to switch.
+  After that, polls use `partition=1` over TCP at the configured polling interval, one attempt each: the next
+  poll is the retry. Once a minute the integration closes TCP, waits a second (the panel needs it to switch
+  sessions), logs in to the web interface once, reads the zones page (again, up to three times, if it comes back
+  incomplete), logs out, waits a second and logs in over TCP again.
 - There is no automatic switch to the web interface. When TCP fails, the poll fails like a failed web poll: the
-  last readings are kept for a few polls, then the entities become unavailable, and each poll reconnects.
+  last readings are kept for a few polls, then the entities become unavailable, and each poll reconnects. A
+  connection the panel closed (for example when someone opens the web interface) is reopened within the poll.
 - The state comes from the `PART` byte alone (see the table above; other values use the fork's decoding).
   Commands and polls never read the web interface for it. The one-minute web read also shows the state, and if
   it ever disagrees with the byte, the integration logs a warning and uses the web page's meaning for that byte.
