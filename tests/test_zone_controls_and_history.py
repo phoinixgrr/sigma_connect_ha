@@ -522,3 +522,21 @@ def test_stale_entities_and_the_partition_2_device_are_removed(monkeypatch):
     integration._remove_stale_entities(MagicMock(), MagicMock(entry_id="s"), coordinator)
     assert [c.args[0] for c in ent_reg.async_remove.call_args_list] == ["e.0", "e.1", "e.2"]
     dev_reg.async_remove_device.assert_called_once_with("d2")  # only the partition 2 device
+
+
+# ---------------------------------------------------------------------- panel address
+
+
+@pytest.mark.parametrize("entered", [
+    "192.168.178.21", "192.168.178.21:5053", "http://192.168.178.21:5053", "https://192.168.178.21",
+    "http://192.168.178.21:5053/login.html:5053",  # seen in the analytics, with 0 zones
+    "http://192.168.178.21:5053/station1.html:5053",
+    "http://192.168.178.21:5053/:5053", "http://192.168.178.21/", " 192.168.178.21:5053/ ",
+    "192.168.178.21/login.html", "http://192.168.178.21:5053/panel.html?x=1",
+])
+def test_panel_address_is_reduced_to_the_host(entered):
+    assert coordinator_module.sanitize_host(entered) == "192.168.178.21"
+
+
+def test_panel_host_name_is_kept():
+    assert coordinator_module.sanitize_host("http://alarm.local:5053/login.html") == "alarm.local"

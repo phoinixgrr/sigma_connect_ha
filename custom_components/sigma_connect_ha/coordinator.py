@@ -68,9 +68,15 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def sanitize_host(raw_host: str) -> str:
-    """Strip protocol and port from host string."""
-    host = re.sub(r"^https?://", "", raw_host)
-    host = re.sub(r":\d+$", "", host)
+    """The panel's host name or IP address from whatever was entered.
+
+    People paste the address from the browser, so accept a scheme, a port, a path
+    (http://192.168.1.10:5053/login.html) and spaces, and keep only the host.
+    """
+    host = (raw_host or "").strip()
+    host = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", host)
+    host = re.split(r"[/?#]", host, maxsplit=1)[0]
+    host = re.sub(r":\d*$", "", host)
     return host.strip()
 
 
