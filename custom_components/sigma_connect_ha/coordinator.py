@@ -54,6 +54,8 @@ from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 
 DESIRED_STATE = {"arm": "Armed", "disarm": "Disarmed", "stay": "Armed Perimeter"}
+WEB_AFTER_TCP_ATTEMPTS = 3
+WEB_AFTER_TCP_DELAY = 1.0  # seconds; doubled, tripled on the retries
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -273,7 +275,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self.tcp.close()
         web = None
         try:
-            web = self._fetch_web()
+            web = self._fetch_web_after_tcp()
         except Exception as err:
             if self._web is None:
                 raise
@@ -283,7 +285,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         finally:
             self.client.logout()
             self._last_check = time.monotonic()
-        after = self._tcp_status()
+        after = self._tcp_status_after_web()
         if web is not None:
             value = after.part_byte(1)
             if value == before.part_byte(1):
@@ -291,6 +293,33 @@ class SigmaCoordinator(DataUpdateCoordinator):
             else:
                 _LOGGER.debug("State byte changed during the web check; not learning it")
         return after
+
+    def _fetch_web_after_tcp(self):
+        """Right after a TCP session the panel can serve incomplete pages: wait, then retry."""
+        error = None
+        for attempt in range(WEB_AFTER_TCP_ATTEMPTS):
+            time.sleep(WEB_AFTER_TCP_DELAY * (1 + attempt))
+            try:
+                return self._fetch_web()
+            except Exception as err:
+                error = err
+                _LOGGER.debug("Web read after TCP failed (%d/%d): %s",
+                              attempt + 1, WEB_AFTER_TCP_ATTEMPTS, err)
+        raise error
+
+    def _tcp_status_after_web(self):
+        """The panel can take a few seconds to accept TCP again after a web session."""
+        for attempt in range(WEB_AFTER_TCP_ATTEMPTS):
+            time.sleep(WEB_AFTER_TCP_DELAY * (1 + attempt))
+            try:
+                return self._tcp_status()
+            except (TcpAuthError, TcpPartitionError):
+                raise
+            except (TcpError, OSError) as err:
+                if attempt == WEB_AFTER_TCP_ATTEMPTS - 1:
+                    raise
+                _LOGGER.debug("TCP login after the web read failed (%d/%d): %s",
+                              attempt + 1, WEB_AFTER_TCP_ATTEMPTS, err)
 
     def _learn(self, value, status):
         if status and self._tcp_states.get(value) != status:

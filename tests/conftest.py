@@ -286,9 +286,12 @@ def sim_panel(sim_panel_factory):
 
 
 @pytest.fixture
-def sim_tcp_factory():
+def sim_tcp_factory(monkeypatch):
     """Start FakeTcpPanels for FakePanels; stopped after the test."""
+    from custom_components.sigma_connect_ha import coordinator
     from tests.simulator.tcp_panel import FakeTcpPanel
+
+    monkeypatch.setattr(coordinator, "WEB_AFTER_TCP_DELAY", 0)
 
     started = []
 
