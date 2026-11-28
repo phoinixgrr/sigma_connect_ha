@@ -30,7 +30,7 @@ It talks to the panel in one of two ways, which you choose in the settings:
 - **Battery voltage** and **mains (AC) power**
 - **Two partitions (optional)**: a second alarm entity and zone sensors, on their own device, for panels with a PIN per partition; over native TCP, a PIN that reaches both partitions is detected automatically
 - **Native TCP (optional)**: fast polling over the panel's own protocol
-- **Alarm history** (native TCP): the panel's event and action log through the `sigma_connect_ha.get_history` action
+- **Alarm history** (native TCP): **Sigma Last Event** and **Sigma Last Action** sensors with the latest 10 records, and any page of the panel's log through the `sigma_connect_ha.get_history` action
 - **Diagnostics**: a panel connection sensor, a response time sensor (off by default), and **Download diagnostics** with credentials removed
 - **Device information**: panel model, firmware and Ixion module version
 
@@ -104,11 +104,23 @@ Good to know:
 Native TCP also adds:
 
 - **Triggered.** While an alarm is in progress, the alarm entity is **Triggered** (bit `0x20` of the panel's state code). The web interface has no wording for it.
-- **Zone bypass switches**, one per zone. Each command is sent once and only reported as done when the panel's bypass list confirms it. The panel can refuse a bypass (for example while armed); Home Assistant then shows the panel's reason. The switches are configuration entities, so Home Assistant does not expose them to voice assistants unless you choose to.
+- **Zone bypass switches**, one per zone. Each command is sent once and only reported as done when the panel's bypass list confirms it. The panel can refuse a bypass (for example while armed); Home Assistant then shows the panel's reason. Disarming clears every bypass, so the switches turn off on their own after a disarm. The switches are configuration entities, so Home Assistant does not expose them to voice assistants unless you choose to.
 - **Partition detection.** With one PIN, the integration checks at start-up whether that PIN also reaches partition 2, and adds it if so. A partition the panel lists but doesn't use is ignored.
-- **History.** Call the **Sigma Alarm: Get alarm history** action (`sigma_connect_ha.get_history`) from **Developer tools → Actions** or a script. It returns one page of events or actions; use **Starting record** for older pages, or a **Date**.
+- **History.** **Sigma Last Event** and **Sigma Last Action** show the newest record of the panel's log, and their `records` attribute holds the latest 10, for a Markdown card. They're read once a minute and right after each command. For older records, call the **Sigma Alarm: Get alarm history** action (`sigma_connect_ha.get_history`) from **Developer tools → Actions** or a script: it returns one page of events or actions; use **Starting record** for older pages, or a **Date**.
 
-Bypass and history come from [@dimvas243](https://github.com/dimvas243)'s work on AEOLUS 10.3 and aren't tested on firmware 12.0 yet.
+Bypass and history come from [@dimvas243](https://github.com/dimvas243)'s work on AEOLUS 10.3, and both are confirmed on AEOLUS v12.0. The triggered state is not confirmed on v12.0 yet.
+
+A Markdown card for the history:
+
+```yaml
+type: markdown
+content: |
+  | Time | Action |
+  |---|---|
+  {% for r in state_attr('sensor.sigma_last_action', 'records') or [] -%}
+  | {{ r.time }} | {{ r.description }} |
+  {% endfor %}
+```
 
 The protocol is documented in [docs/tcp-protocol.md](docs/tcp-protocol.md), and how it was checked on a real panel in [docs/reverse-engineering.md](docs/reverse-engineering.md).
 

@@ -369,3 +369,74 @@ async def test_diagnostics_hide_credentials(sim_panel, sim_tcp_factory):
     assert result["connection"]["transport"] == "tcp"
     assert result["panel"]["firmware"] == "12.0"
     assert result["data"]["zones"][0]["description"] == "Front Door"
+
+
+# ---------------------------------------------------------------------- history sensors
+
+
+def _history_panel(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel, state_bytes=STATE_BYTES)
+    tcp.history_page = 10
+    tcp.history["events"] = ["2 28-11-2026 00:05 0 37 KΩΔIKOΣ TEST", "1 27-11-2026 00:05 0 37 KΩΔIKOΣ TEST"]
+    tcp.history["actions"] = ["1 28-11-2026 12:42 1 5 AΦOΠΛIΣH AΠO KΩΔIKO 1"]
+    return tcp
+
+
+async def test_history_sensors(sim_panel, sim_tcp_factory):
+    tcp = _history_panel(sim_panel, sim_tcp_factory)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+
+    events, actions = sim.entity("Sigma Last Event"), sim.entity("Sigma Last Action")
+    assert events.native_value == "KΩΔIKOΣ TEST"
+    assert events.extra_state_attributes["time"] == "28-11-2026 00:05"
+    assert len(events.extra_state_attributes["records"]) == 2
+    assert "records" in events._unrecorded_attributes
+    assert actions.native_value == "AΦOΠΛIΣH AΠO KΩΔIKO 1"
+    assert actions.extra_state_attributes["records"] == [
+        {"time": "28-11-2026 12:42", "partition": 1, "description": "AΦOΠΛIΣH AΠO KΩΔIKO 1"}]
+
+
+async def test_history_is_read_once_a_minute_and_after_a_command(sim_panel, sim_tcp_factory):
+    tcp = _history_panel(sim_panel, sim_tcp_factory)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    tcp.received.clear()
+    await sim.refresh()
+    assert not [line for line in tcp.received if "_from=" in line]  # not on every poll
+
+    tcp.history["actions"].insert(0, "2 28-11-2026 18:00 1 4 OΠΛIΣH AΠO KΩΔIKO 1")
+    await sim.alarm.async_alarm_arm_away()
+    await sim.settle()
+    assert sim.entity("Sigma Last Action").native_value == "OΠΛIΣH AΠO KΩΔIKO 1"
+
+
+async def test_panel_without_history_is_not_asked_again(sim_panel, sim_tcp_factory, monkeypatch):
+    tcp = sim_tcp_factory(sim_panel)
+    tcp.no_history = True
+    monkeypatch.setattr(coordinator_module, "HISTORY_REFRESH", 0)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    assert sim.alarm.alarm_state.value == "disarmed"  # the poll still works
+    assert sim.entity("Sigma Last Event").native_value is None
+    tcp.received.clear()
+    await sim.refresh()
+    assert not [line for line in tcp.received if "_from=" in line]
+
+
+async def test_failed_history_read_keeps_polling(sim_panel, sim_tcp_factory, monkeypatch):
+    tcp = _history_panel(sim_panel, sim_tcp_factory)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    sim.coordinator.tcp.history = MagicMock(side_effect=coordinator_module.TcpError("timed out"))
+    sim.coordinator._history_at = float("-inf")
+    await sim.refresh()
+    assert sim.alarm.alarm_state.value == "disarmed"
+    assert sim.coordinator._history_supported is True  # tried again later, not given up
+    sim.coordinator.tcp.history.reset_mock()
+    await sim.refresh()
+    sim.coordinator.tcp.history.assert_not_called()  # waits HISTORY_RETRY
+
+
+async def test_no_history_sensors_over_the_web(sim_panel):
+    sim = await start_integration(sim_panel)
+    assert not [e for e in sim.sensors if "_history_" in e.unique_id]

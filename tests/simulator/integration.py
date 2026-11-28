@@ -51,11 +51,12 @@ class SimulatedIntegration:
     def snapshot(self) -> list[tuple]:
         """(unique_id, name, value, available) for every sensor and alarm entity.
 
-        The response time differs from poll to poll, so it is left out.
+        The response time differs from poll to poll, and the history sensors exist only
+        over native TCP, so they are left out.
         """
         rows = []
         for e in self.sensors + self.alarm_panels:
-            if e.unique_id.endswith("_response_time"):
+            if e.unique_id.endswith("_response_time") or "_history_" in e.unique_id:
                 continue
             if hasattr(e, "alarm_state"):
                 value = e.alarm_state.value if e.alarm_state is not None else None

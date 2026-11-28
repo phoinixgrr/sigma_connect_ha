@@ -53,7 +53,56 @@ async def async_setup_entry(hass, entry, async_add_entities):
         )
 
     sensors.append(SigmaResponseTimeSensor(coordinator, entry))
+    sensors.extend(_history_sensors(coordinator, entry))
     async_add_entities(sensors)
+
+
+def _history_sensors(coordinator, entry):
+    if getattr(coordinator, "tcp", None) is None:
+        return []  # the history needs native TCP
+    return [SigmaHistorySensor(coordinator, entry, "events", "Last Event"),
+            SigmaHistorySensor(coordinator, entry, "actions", "Last Action")]
+
+
+class SigmaHistorySensor(CoordinatorEntity, SensorEntity):
+    """The newest record of the panel's event or action history; the latest page as an attribute."""
+
+    _attr_icon = "mdi:history"
+    # The list is shown on dashboards; the recorder keeps only the newest record.
+    _unrecorded_attributes = frozenset({"records"})
+
+    def __init__(self, coordinator, entry, kind, name):
+        super().__init__(coordinator)
+        self.entry = entry
+        self.kind = kind
+        self._attr_name = f"Sigma {name}"
+        self._attr_unique_id = f"{DOMAIN}_{entry.entry_id}_history_{kind}"
+
+    @property
+    def _records(self):
+        return [r for r in (getattr(self.coordinator, "history", {}) or {}).get(self.kind, [])
+                if "description" in r]
+
+    @property
+    def native_value(self):
+        records = self._records
+        return records[0]["description"][:255] if records else None
+
+    @property
+    def extra_state_attributes(self):
+        records = self._records
+        return {
+            "time": f"{records[0]['date']} {records[0]['time']}" if records else None,
+            "records": [
+                {"time": f"{r['date']} {r['time']}", "partition": r["partition"],
+                 "description": r["description"]}
+                for r in records
+            ],
+        }
+
+    @property
+    def device_info(self):
+        return get_device_info(self.entry)
 
 
 class SigmaResponseTimeSensor(CoordinatorEntity, SensorEntity):
@@ -168,6 +217,7 @@ async def _async_setup_partition_sensors(hass, entry, async_add_entities):
                         (z.get(key) for z in (d.get("partition_2") or {}).get("zones", [])
                          if z["zone"] == zid), None), partition="2", requires_zones=True))
     sensors.append(SigmaResponseTimeSensor(coordinator, entry))
+    sensors.extend(_history_sensors(coordinator, entry))
     async_add_entities(sensors)
 
 

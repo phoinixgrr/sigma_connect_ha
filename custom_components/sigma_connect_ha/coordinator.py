@@ -57,6 +57,8 @@ KNOWN_STATE_BYTES = {0x00: "Disarmed", 0x08: "Armed", 0x0A: "Armed Perimeter"}
 WEB_READ_ATTEMPTS = 3      # reads of the zones page within one web session
 WEB_AFTER_TCP_DELAY = 1.0  # seconds the panel needs to switch between TCP and the web
 TCP_PIN_SWITCH_DELAY = 1.0  # between TCP sessions with different PINs (assumed like the web)
+HISTORY_REFRESH = 60.0     # seconds between reads of the panel's event and action history
+HISTORY_RETRY = 600.0      # after a failed history read
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -165,6 +167,9 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._stopped = False
         self.last_error = None           # why the last poll failed, for the connection sensor
         self.response_ms = None          # how long the last panel read took
+        self.history = {}                # "events"/"actions" -> latest records, newest first
+        self._history_at = float("-inf")
+        self._history_supported = True
         if use_tcp:
             self.transport = "tcp"
             self._tcp_pins = {"1": self.client.pin}
@@ -188,6 +193,10 @@ class SigmaCoordinator(DataUpdateCoordinator):
                     self.last_error = None
                     return data
                 except Exception as err:
+                    if self._stopped:  # a reload, not a failure: no warning
+                        if self._last_data is not None:
+                            return self._last_data
+                        raise UpdateFailed("Sigma: unloaded") from err
                     self._consecutive_failures += 1
                     self.last_error = str(err)
                     if (
@@ -222,7 +231,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
                 return self._fetch()
             except Exception as ex:
                 last = ex
-                _LOGGER.warning("Attempt %d failed: %s", i, ex)
+                # An unloaded instance stopping mid-poll is expected on every reload.
+                (_LOGGER.debug if self._stopped else _LOGGER.warning)("Attempt %d failed: %s", i, ex)
                 if self._tcp_blocked or self._stopped:
                     break  # retrying cannot help, and must not reach the panel
                 if i < attempts:
@@ -337,6 +347,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         status = self._tcp_status()
         if time.monotonic() - self._web_at >= TCP_WEB_REFRESH:
             status = self._refresh_web(status)
+        self._maybe_read_history()
         return self._tcp_data(status)
 
     def _fetch_tcp_partitions(self):
@@ -347,9 +358,34 @@ class SigmaCoordinator(DataUpdateCoordinator):
         results = {}
         for partition in (first, "2" if first == "1" else "1"):
             results[partition] = self._tcp_data(self._tcp_status(partition), partition)
+            if partition == "1":
+                self._maybe_read_history()  # while logged in with partition 1's PIN
         data = dict(results["1"])
         data["partition_2"] = results["2"]
         return data
+
+    def _maybe_read_history(self):
+        """The latest page of events and actions, once a minute and after each command.
+
+        A failure never fails the poll: a panel without history is not asked again, and
+        any other failure waits HISTORY_RETRY.
+        """
+        if not self._history_supported or time.monotonic() - self._history_at < HISTORY_REFRESH:
+            return
+        self._history_at = time.monotonic()
+        try:
+            history = {kind: self.tcp.history(1, kind).records for kind in ("events", "actions")}
+        except TcpCommandRefused as err:
+            self._history_supported = False
+            _LOGGER.info("Sigma native TCP: the panel does not provide its history (%s)", err)
+            return
+        except (TcpError, OSError) as err:
+            self.tcp.close()  # the next poll reconnects
+            self._history_at = time.monotonic() + HISTORY_RETRY - HISTORY_REFRESH
+            _LOGGER.warning("Sigma native TCP: reading the history failed (%s); "
+                            "trying again in %.0f minutes", err, HISTORY_RETRY / 60)
+            return
+        self.history = history
 
     def _refresh_web(self, before):
         """The web read every minute, for battery and mains power, between two TCP reads.
@@ -526,7 +562,10 @@ class SigmaCoordinator(DataUpdateCoordinator):
             return False
         self._tcp_sent = False
         try:
-            return operation()
+            result = operation()
+            if action != "history":
+                self._history_at = float("-inf")  # show the command in the history on the next poll
+            return result
         except TcpCommandRefused as err:
             _LOGGER.error("[ACTION] The panel refused '%s': %s", action, err)
             raise HomeAssistantError(f"The alarm panel refused the command: {err}") from err
