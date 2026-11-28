@@ -3,6 +3,7 @@ import socket
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.sigma_connect_ha import coordinator as coordinator_module
 from custom_components.sigma_connect_ha.tcp_client import (
@@ -30,6 +31,11 @@ LIVE_BLOCK = [
 
 def _web_requests(panel):
     return [path for _, path in panel.requests]
+
+
+def _web_reads(panel):
+    """Web requests other than logging out (which frees the panel for TCP)."""
+    return [path for path in _web_requests(panel) if path != "logout.html"]
 
 
 # ---------------------------------------------------------------------- protocol
@@ -135,15 +141,15 @@ async def test_polls_over_tcp_without_web_requests(sim_panel, sim_tcp_factory):
     assert _web_requests(sim_panel) == []
     assert sim.entity("Sigma Zone 1 - Front Door Status").native_value == "Open"
     assert sim.entity("Sigma Battery Voltage").native_value == 13.5
-    assert sim.coordinator.update_interval.total_seconds() == 2
+    assert sim.coordinator.update_interval.total_seconds() == 10  # the configured interval
 
 
-async def test_custom_interval_is_kept(sim_panel, sim_tcp_factory):
+async def test_configured_interval_is_used(sim_panel, sim_tcp_factory):
     sim = await start_integration(sim_panel, tcp=sim_tcp_factory(sim_panel),
-                                  options={"update_interval": 7})
+                                  options={"update_interval": 0.4})
     await sim.refresh()
     assert sim.coordinator.transport == "tcp"
-    assert sim.coordinator.update_interval.total_seconds() == 7
+    assert sim.coordinator.update_interval.total_seconds() == 0.4
 
 
 async def test_unknown_state_byte_is_checked_on_the_web(sim_panel, sim_tcp_factory, monkeypatch):
@@ -281,24 +287,37 @@ async def test_command_is_never_resent_when_the_outcome_is_unknown(sim_panel, si
     assert sim.alarm.alarm_state.value == "armed_away"  # the refresh afterwards reads it
 
 
-# ---------------------------------------------------------------------- fallback
+# ---------------------------------------------------------------------- failures
 
 
-async def test_rejected_tcp_login_falls_back_and_never_retries(sim_panel, sim_tcp_factory, monkeypatch):
+@pytest.fixture
+def no_backoff(monkeypatch):
+    from custom_components.sigma_connect_ha import sigma_client
+
+    monkeypatch.setattr(sigma_client, "RETRY_BACKOFF_FACTOR", 0)
+
+
+async def test_rejected_pin_is_never_retried_and_never_uses_the_web(sim_panel, sim_tcp_factory, no_backoff):
     tcp = sim_tcp_factory(sim_panel)
     sim = await start_integration(sim_panel, tcp=tcp)
     sim.coordinator.tcp._pin = "9999"
-    monkeypatch.setattr(coordinator_module, "TCP_RETRY_MIN", 0)
+    sim_panel.clear_log()
 
-    for _ in range(3):
-        await sim.refresh()
+    for _ in range(4):
+        try:
+            await sim.refresh()
+        except UpdateFailed as err:
+            assert "check the PIN" in str(err)
     assert tcp.rejected_logins == 1
-    assert sim.coordinator.tcp is None
-    assert sim.coordinator.transport == "http"
-    assert sim.entity("Sigma Zone 2 - Back Door Status").native_value == "Open"
+    assert _web_reads(sim_panel) == []  # no switch to the web interface
+    assert not sim.alarm.available or sim.coordinator._consecutive_failures >= 3
+
+    with pytest.raises(HomeAssistantError, match="check the PIN"):
+        await sim.alarm.async_alarm_arm_away()
+    assert tcp.commands == []
 
 
-async def test_closed_port_falls_back_to_the_web(sim_panel, monkeypatch):
+async def test_closed_port_does_not_switch_to_the_web(sim_panel, no_backoff):
     closed = socket.socket()
     closed.bind(("127.0.0.1", 0))
     port = closed.getsockname()[1]
@@ -306,24 +325,37 @@ async def test_closed_port_falls_back_to_the_web(sim_panel, monkeypatch):
 
     sim = await start_integration(sim_panel, options={"transport": "tcp"})
     sim.coordinator.tcp.host, sim.coordinator.tcp.port = "127.0.0.1", port
-    await sim.refresh()
-    assert sim.coordinator.transport == "http"
-    assert sim.coordinator.tcp is not None  # tried again later
-    assert sim.alarm.alarm_state.value == "disarmed"
+    sim_panel.clear_log()
+    await sim.refresh()  # keeps the last data for now, as the web interface does
+    assert sim.coordinator.transport == "tcp"
+    assert sim.coordinator._consecutive_failures == 1
+    assert _web_reads(sim_panel) == []
 
 
-async def test_web_login_elsewhere_reconnects(sim_panel, sim_tcp_factory, monkeypatch):
-    monkeypatch.setattr(coordinator_module, "TCP_RETRY_MIN", 0)
+async def test_dropped_connection_reconnects_in_the_same_poll(sim_panel, sim_tcp_factory, no_backoff):
     tcp = sim_tcp_factory(sim_panel)
     sim = await start_integration(sim_panel, tcp=tcp)
     await sim.refresh()
     logins = tcp.logins
     tcp.kick()  # someone opened the web interface
 
-    await sim.refresh()  # this poll falls back to the web interface
-    await sim.refresh()  # and TCP takes over again
-    assert sim.coordinator.transport == "tcp"
-    assert tcp.logins > logins
+    sim_panel.clear_log()
+    await sim.refresh()
+    assert tcp.logins == logins + 1
+    assert sim.coordinator._consecutive_failures == 0
+    assert sim_panel.requests == []
+
+
+async def test_command_while_tcp_is_down_is_an_error(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    sim.coordinator.tcp.close()
+    sim.coordinator.tcp.port = 1  # nothing listens there
+
+    with pytest.raises(HomeAssistantError, match="unavailable"):
+        await sim.alarm.async_alarm_arm_away()
+    assert tcp.commands == [] and sim_panel.commands == []
 
 
 @pytest.mark.parametrize("options", [{}, {"transport": "http"}])

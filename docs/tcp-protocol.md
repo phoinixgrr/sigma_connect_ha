@@ -207,18 +207,19 @@ version from the greeting once at start-up, without logging in, and shows it on 
 
 - It logs in with the alarm PIN already configured (or the web password when no PIN is set, as on the web
   interface). A PIN that is not all digits is never sent. A rejected PIN is never retried.
-- The first poll after start-up is over the web interface, which gives the zone names, battery voltage and mains
-  power. After that, polls use `partition=1` over TCP, every 2 seconds unless the update interval was changed
-  from its default. The web interface is read again every minute for battery and mains power: the integration
-  closes TCP, reads the web pages, logs out, and logs in over TCP again.
+- The first poll after start-up is over the web interface, for the zone names, battery voltage and mains power.
+  After that, polls use `partition=1` over TCP at the configured polling interval. The web interface is read
+  again every minute for battery and mains power: the integration closes TCP, waits a second, reads the web
+  pages, logs out, and logs in over TCP again, retrying each step up to three times because the panel needs a
+  moment to switch.
+- There is no automatic switch to the web interface. When TCP fails, the poll fails like a failed web poll: the
+  last readings are kept for a few polls, then the entities become unavailable, and each poll reconnects.
 - The `PART` byte is never trusted on its own. The first time a value appears, the integration reads the web
   interface, keeps the state it shows if the byte did not change during the read, and logs
   `state byte 0x.. is '...' on the web interface`. Until a byte has been checked (at most once a minute while
   polling), it uses the fork's decoding.
 - Arm, stay and disarm use `arm=1`, `home=1` and `disarm=1`. Each command is sent at most once; the integration
   then reads the state for up to 15 seconds. If the connection drops after sending, it does not send again. An
-  `ERROR:` reply, such as open zones, is shown as an error in Home Assistant.
-- When TCP fails (port closed, timeout, the web interface opened elsewhere), that poll uses the web interface and
-  TCP is tried again after 30 seconds, then up to 10 minutes. Entries with a second partition PIN, and entries with
-  **Connection** set to the web interface, use the web interface only.
+  `ERROR:` reply, such as open zones, and a command while TCP is down, are shown as errors in Home Assistant.
+- Entries with a second partition PIN always use the web interface.
 - The alarm entity shows the connection in its `transport` attribute (and `firmware` over TCP).

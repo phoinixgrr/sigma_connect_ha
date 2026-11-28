@@ -32,11 +32,8 @@ from .const import (
     CONF_TRANSPORT,
     DEFAULT_TRANSPORT,
     TRANSPORT_TCP,
-    DEFAULT_TCP_UPDATE_INTERVAL,
     TCP_WEB_REFRESH,
     TCP_STATE_CHECK_GAP,
-    TCP_RETRY_MIN,
-    TCP_RETRY_MAX,
     TCP_ACTION_TIMEOUT,
 )
 from . import sigma_client
@@ -142,31 +139,25 @@ class SigmaCoordinator(DataUpdateCoordinator):
             self.partition_ids = ("1", "2")
         self.client._config.update(entry.options)
 
-        # Native TCP, for single-PIN entries. The web interface stays the fallback and
-        # still provides zone names, battery voltage and mains power.
+        # Native TCP, for single-PIN entries when chosen under Configure. The web interface
+        # still provides zone names at start-up, and battery voltage and mains power.
         self.transport = "http"
         self.tcp = None
-        self._http_interval = update_interval
-        self._tcp_interval = timedelta(seconds=(
-            DEFAULT_TCP_UPDATE_INTERVAL if interval == DEFAULT_UPDATE_INTERVAL else interval
-        ))
+        self._tcp_blocked = None         # why TCP must not be tried again (rejected PIN)
         self._web = None                 # last web reading, in coordinator format
         self._web_at = float("-inf")
         self._last_check = float("-inf")
         self._tcp_states = {}            # state byte -> status, as confirmed on the web interface
-        self._tcp_retry_at = 0.0
-        self._tcp_backoff = TCP_RETRY_MIN
         self._tcp_sent = False
+        self._tcp_logged = False
         self._probed_firmware = None
         if not second_pin and opts.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) == TRANSPORT_TCP:
-            if SigmaTcpClient.pin_usable(self.client.pin):
-                self.tcp = SigmaTcpClient(base, self.client.pin)
-                # The alarm entity calls client.perform_action; send it over TCP when
-                # TCP is in use, and keep the web version for everything else.
-                self._web_perform_action = self.client.perform_action
-                self.client.perform_action = self.perform_action
-            else:
-                _LOGGER.info("Native TCP needs a numeric alarm PIN; using the web interface only")
+            self.transport = "tcp"
+            self.tcp = SigmaTcpClient(base, self.client.pin)
+            if not SigmaTcpClient.pin_usable(self.client.pin):
+                self._tcp_blocked = "native TCP needs a numeric alarm PIN; enter it under Configure"
+            # The alarm entity calls client.perform_action; send it over TCP instead.
+            self.client.perform_action = self.perform_action
 
     async def _async_update_data(self):
         # Polling must not run while an arm/disarm action is in progress.
@@ -201,64 +192,53 @@ class SigmaCoordinator(DataUpdateCoordinator):
                     )
 
     def _retry_with_backoff(self):
+        last = None
         for i in range(1, self.max_total_attempts + 1):
             try:
                 _LOGGER.debug("Fetch attempt %d/%d", i, self.max_total_attempts)
                 return self._fetch()
             except Exception as ex:
+                last = ex
                 _LOGGER.warning("Attempt %d failed: %s", i, ex)
+                if self._tcp_blocked:
+                    break  # retrying cannot help, and must not reach the panel
                 if i < self.max_total_attempts:
                     time.sleep(sigma_client.RETRY_BACKOFF_FACTOR * (2 ** (i - 1)))
-        raise UpdateFailed("All fetch attempts failed")
+        raise UpdateFailed(f"All fetch attempts failed: {last}")
 
     def _fetch(self):
         if len(self.partition_ids) == 2:
             return self._fetch_partitions()
-        if self.tcp is None or self._web is None or time.monotonic() < self._tcp_retry_at:
-            data = self._fetch_web()
-            self._set_transport("http")
-            return data
+        if self.tcp is None or self._web is None:
+            # The web interface only, or the first read of zone names and power before TCP.
+            return self._fetch_web()
+        if self._tcp_blocked:
+            raise UpdateFailed(f"Sigma: {self._tcp_blocked}")
         try:
-            data = self._fetch_tcp()
+            return self._fetch_tcp()
         except (TcpAuthError, TcpPartitionError) as err:
             # Never retry a rejected PIN: the panel can block it.
-            _LOGGER.warning(
-                "Native TCP turned off until Home Assistant restarts: %s. Using the web interface.", err
-            )
+            self._tcp_blocked = f"{err}. Not retrying; check the PIN under Configure"
             self.tcp.close()
-            self.tcp = None
+            _LOGGER.error("Sigma native TCP: %s", self._tcp_blocked)
+            raise UpdateFailed(f"Sigma: {self._tcp_blocked}") from err
         except (TcpError, OSError) as err:
-            self.tcp.close()
-            self._tcp_retry_at = time.monotonic() + self._tcp_backoff
-            _LOGGER.warning(
-                "Native TCP failed (%s); using the web interface, trying TCP again in %.0f s",
-                err, self._tcp_backoff,
-            )
-            self._tcp_backoff = min(self._tcp_backoff * 2, TCP_RETRY_MAX)
-        else:
-            self._tcp_backoff = TCP_RETRY_MIN
-            self._set_transport("tcp")
-            return data
-        data = self._fetch_web()
-        self._set_transport("http")
-        return data
-
-    def _set_transport(self, transport):
-        if transport != self.transport:
-            if transport == "tcp":
-                _LOGGER.info("Sigma: using native TCP (firmware %s)", self.tcp.firmware)
-            else:
-                _LOGGER.info("Sigma: using the web interface")
-        self.transport = transport
-        self.update_interval = self._tcp_interval if transport == "tcp" else self._http_interval
+            self.tcp.close()  # the next attempt reconnects
+            raise UpdateFailed(f"Sigma native TCP: {err}") from err
 
     # ------------------------------------------------------------------ native TCP
 
     def _tcp_status(self):
-        if not self.tcp.connected and self.client._session_authenticated:
+        if self.tcp.connected:
+            return self.tcp.status(1)
+        if self.client._session_authenticated:
             # One session at a time: leave the web interface before logging in over TCP.
             self.client.logout()
-        return self.tcp.status(1)
+        status = self.tcp.status(1)
+        if not self._tcp_logged:
+            self._tcp_logged = True
+            _LOGGER.info("Sigma: polling over native TCP (firmware %s)", self.tcp.firmware)
+        return status
 
     def _fetch_tcp(self):
         status = self._tcp_status()
@@ -383,9 +363,9 @@ class SigmaCoordinator(DataUpdateCoordinator):
     # ------------------------------------------------------------------ actions
 
     def perform_action(self, action):
-        """Arm, stay or disarm; runs in the executor."""
-        if self.transport != "tcp" or self.tcp is None:
-            return self._web_perform_action(action)
+        """Arm, stay or disarm over TCP; runs in the executor."""
+        if self._tcp_blocked:
+            raise HomeAssistantError(f"Sigma: {self._tcp_blocked}")
         try:
             asyncio.run_coroutine_threadsafe(
                 self.client._acquire_action_lock(), self.hass.loop
@@ -394,7 +374,6 @@ class SigmaCoordinator(DataUpdateCoordinator):
             _LOGGER.error("[ACTION] Failed to acquire lock for '%s': %s", action, exc)
             return False
         self._tcp_sent = False
-        fallback = False
         try:
             return self._tcp_action(action)
         except TcpCommandRefused as err:
@@ -403,19 +382,14 @@ class SigmaCoordinator(DataUpdateCoordinator):
         except (TcpError, OSError) as err:
             self.close_tcp()
             if isinstance(err, (TcpAuthError, TcpPartitionError)):
-                _LOGGER.warning("Native TCP turned off until Home Assistant restarts: %s", err)
-                self.tcp = None
-                self._set_transport("http")
+                self._tcp_blocked = f"{err}. Not retrying; check the PIN under Configure"
             if self._tcp_sent:
                 # The command may have reached the panel: never send it twice.
-                _LOGGER.error("[ACTION] '%s' outcome unknown after TCP failure: %s", action, err)
+                _LOGGER.error("[ACTION] '%s' outcome unknown after a TCP failure: %s", action, err)
                 return False
-            _LOGGER.warning("[ACTION] TCP unavailable (%s); using the web interface", err)
-            fallback = True
+            raise HomeAssistantError(f"Sigma native TCP unavailable: {err}") from err
         finally:
             self.hass.loop.call_soon_threadsafe(self.lock.release)
-        if fallback:
-            return self._web_perform_action(action)
 
     def _tcp_action(self, action):
         desired = DESIRED_STATE[action]
