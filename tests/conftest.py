@@ -285,14 +285,6 @@ def sim_panel(sim_panel_factory):
     return sim_panel_factory()
 
 
-@pytest.fixture(autouse=True)
-def _native_tcp_off_by_default(monkeypatch):
-    """Tests use the web interface unless they turn TCP on (use_tcp=True)."""
-    from custom_components.sigma_connect_ha import coordinator
-
-    monkeypatch.setattr(coordinator, "DEFAULT_USE_TCP", False)
-
-
 @pytest.fixture
 def sim_tcp_factory():
     """Start FakeTcpPanels for FakePanels; stopped after the test."""

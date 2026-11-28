@@ -11,5 +11,4 @@ def get_device_info(entry: ConfigEntry) -> Dict[str, Any]:
         "name": "Sigma Alarm",
         "manufacturer": "Sigma",
         "model": "Ixion",
-        "sw_version": "1.0.0",
     }

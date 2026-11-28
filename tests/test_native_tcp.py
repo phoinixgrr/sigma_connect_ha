@@ -8,6 +8,7 @@ from custom_components.sigma_connect_ha import coordinator as coordinator_module
 from custom_components.sigma_connect_ha.tcp_client import (
     SigmaTcpClient,
     TcpAuthError,
+    read_firmware,
     TcpError,
     TcpPartitionError,
     parse_status,
@@ -71,6 +72,20 @@ def test_client_reads_status_and_firmware(sim_panel, sim_tcp_factory):
         assert client.status(1).partition == 1
     finally:
         client.close()
+
+
+def test_firmware_is_read_without_logging_in(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel)
+    assert read_firmware(tcp.address[0], tcp.address[1]) == "12.0"
+    assert tcp.logins == 0 and tcp.received == []
+
+
+def test_firmware_probe_tolerates_a_closed_port():
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    port = closed.getsockname()[1]
+    closed.close()
+    assert read_firmware("127.0.0.1", port, timeout=1) is None
 
 
 def test_client_wrong_pin(sim_panel, sim_tcp_factory):
@@ -246,7 +261,7 @@ async def test_closed_port_falls_back_to_the_web(sim_panel, monkeypatch):
     port = closed.getsockname()[1]
     closed.close()
 
-    sim = await start_integration(sim_panel, options={"use_tcp": True})
+    sim = await start_integration(sim_panel, options={"transport": "tcp"})
     sim.coordinator.tcp.host, sim.coordinator.tcp.port = "127.0.0.1", port
     await sim.refresh()
     assert sim.coordinator.transport == "http"
@@ -268,9 +283,11 @@ async def test_web_login_elsewhere_reconnects(sim_panel, sim_tcp_factory, monkey
     assert tcp.logins > logins
 
 
-async def test_option_off_uses_the_web(sim_panel, sim_tcp_factory):
+@pytest.mark.parametrize("options", [{}, {"transport": "http"}])
+async def test_web_is_the_default(sim_panel, sim_tcp_factory, options):
     tcp = sim_tcp_factory(sim_panel)
-    sim = await start_integration(sim_panel, tcp=tcp, options={"use_tcp": False})
+    # Not passing tcp= to the harness: the entry's own options decide.
+    sim = await start_integration(sim_panel, options=options)
     await sim.refresh()
     assert sim.coordinator.tcp is None
     assert tcp.logins == 0

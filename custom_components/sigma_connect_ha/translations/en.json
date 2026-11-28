@@ -34,11 +34,11 @@
           "update_interval": "Status Check Interval (seconds)",
           "enable_analytics": "Send Anonymous Usage Statistics",
           "partition_2_pin": "Alarm PIN – Partition 2",
-          "use_tcp": "Use native TCP (port 5052)"
+          "transport": "Connection"
         },
         "data_description": {
           "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "use_tcp": "Faster updates over the panel's TCP port. Used only with one PIN; falls back to the web interface automatically."
+          "transport": "Native TCP polls every 2 seconds. It is used only with one PIN and falls back to the web interface automatically."
         }
       }
     }

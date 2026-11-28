@@ -103,6 +103,27 @@ def decode_part_byte(value: int) -> str:
     return "Armed Perimeter"
 
 
+def read_firmware(host: str, port: int = TCP_PORT, timeout: float = 3.0) -> str | None:
+    """Firmware version from the TCP greeting, without logging in (no PIN is sent)."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            reader = sock.makefile("rb")
+            if reader.readline().strip() != b"ID:":
+                return None
+            sock.sendall((date.today().strftime("%d-%m-%Y") + "\n").encode("ascii"))
+            for _ in range(3):
+                line = reader.readline()
+                if not line:
+                    return None
+                match = re.fullmatch(r"Version\s+(.+?)\s+OK", line.decode("utf-8", "replace").strip())
+                if match:
+                    return match[1]
+    except (OSError, UnicodeError):
+        return None
+    return None
+
+
 class SigmaTcpClient:
     """One persistent, authenticated connection to the panel."""
 

@@ -201,13 +201,15 @@ The status block has no battery voltage or mains power field. The web interface 
 
 ## How the integration uses it
 
-From version 1.4.0 the integration uses this port by default for entries with one PIN. This is experimental.
+From version 1.4.0 the integration can use this port for entries with one PIN, when **Connection** is set to
+**Native TCP** (the default is the web interface). This is experimental. In either mode it reads the firmware
+version from the greeting once at start-up, without logging in, and shows it on the device.
 
 - It logs in with the alarm PIN already configured (or the web password when no PIN is set, as on the web
   interface). A PIN that is not all digits is never sent. A rejected PIN is never retried.
 - The first poll after start-up is over the web interface, which gives the zone names, battery voltage and mains
   power. After that, polls use `partition=1` over TCP, every 2 seconds unless the update interval was changed
-  from its default. The web interface is read again every 5 minutes for battery and mains power: the integration
+  from its default. The web interface is read again every minute for battery and mains power: the integration
   closes TCP, reads the web pages, logs out, and logs in over TCP again.
 - The `PART` byte is never trusted on its own. The first time a value appears, the integration reads the web
   interface, keeps the state it shows if the byte did not change during the read, and logs
@@ -218,5 +220,5 @@ From version 1.4.0 the integration uses this port by default for entries with on
   `ERROR:` reply, such as open zones, is shown as an error in Home Assistant.
 - When TCP fails (port closed, timeout, the web interface opened elsewhere), that poll uses the web interface and
   TCP is tried again after 30 seconds, then up to 10 minutes. Entries with a second partition PIN, and entries with
-  **Use native TCP** turned off in Configure, use the web interface only.
+  **Connection** set to the web interface, use the web interface only.
 - The alarm entity shows the connection in its `transport` attribute (and `firmware` over TCP).

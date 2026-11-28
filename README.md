@@ -65,7 +65,7 @@ After adding the integration, you can go to **Settings → Devices & Services �
 | **Alarm PIN – Partition 1** | —    | Keypad code (if different from web password)                |
 | **Alarm PIN – Partition 2** | —    | Keypad code of a second partition. Leave empty for one partition |
 | **Polling Interval**     | 10 s    | How often Home Assistant checks the panel status (at least 60 s with a second partition; 2 s over native TCP while left at 10 s) |
-| **Use native TCP**       | On      | Experimental. Use the panel's TCP port 5052 with one PIN; see below |
+| **Connection**           | Web interface | Web interface (HTTP), or Native TCP on port 5052 (experimental, one PIN only); see below |
 | **Send Analytics**       | On      | Send anonymous usage statistics to help improve the integration |
 
 > **Note:** A restart of Home Assistant is required for changes to take effect.
@@ -90,11 +90,11 @@ Good to know:
 
 ## Native TCP (experimental)
 
-With one PIN, the integration talks to the panel's native TCP port (5052, the protocol of Sigma's S-Mobile app) instead of scraping the web pages. Updates come every 2 seconds and commands are confirmed directly. Nothing needs to be reconfigured: it uses the PIN you already entered, and every entity keeps its name and entity ID.
+Set **Connection** to **Native TCP** under **Configure** and restart. With one PIN, the integration then talks to the panel's native TCP port (5052, the protocol of Sigma's S-Mobile app) instead of scraping the web pages. Updates come every 2 seconds and commands are confirmed directly. It uses the PIN you already entered, and every entity keeps its name and entity ID.
 
-- Zone names, battery voltage and AC power still come from the web interface: once at start-up, then every 5 minutes.
+- Zone names, battery voltage and AC power still come from the web interface: once at start-up, then once a minute.
 - If port 5052 doesn't answer, the integration uses the web interface as before and tries TCP again later. A PIN the panel rejects is never retried.
-- The alarm entity's `transport` attribute shows which one is in use. To go back to the web interface only, turn off **Use native TCP** under **Configure** and restart.
+- The alarm entity's `transport` attribute shows which one is in use. To go back, set **Connection** to **Web interface** and restart.
 - Entries with a second partition PIN always use the web interface.
 
 The protocol is documented in [docs/tcp-protocol.md](docs/tcp-protocol.md). Like the web interface, it is unencrypted: keep the panel on a trusted network.

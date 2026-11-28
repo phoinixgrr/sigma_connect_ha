@@ -100,7 +100,8 @@ class TestDeviceInfo:
         assert device_info["name"] == "Sigma Alarm"
         assert device_info["manufacturer"] == "Sigma"
         assert device_info["model"] == "Ixion"
-        assert device_info["sw_version"] == "1.0.0"
+        # The firmware is set on the device at setup; entities must not overwrite it.
+        assert "sw_version" not in device_info
 
 
 class TestAlarmActions:

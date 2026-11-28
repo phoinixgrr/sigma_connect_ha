@@ -25,6 +25,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator = SigmaCoordinator(hass, entry)
     coordinator.client._config["version"] = version
+    await hass.async_add_executor_job(coordinator.probe_firmware)
     await coordinator.async_config_entry_first_refresh()
 
     # ---- mandatory: register one device so HA shows a card ----
@@ -34,7 +35,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         manufacturer="Sigma",
         name="Sigma Alarm",
         model="Ixion",
-        sw_version="1.0.0",
+        sw_version=coordinator.firmware,
     )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {

@@ -29,8 +29,9 @@ from .const import (
     DEFAULT_MAX_CONSECUTIVE_FAILURES,
     CONF_ENABLE_ANALYTICS,
     DEFAULT_ENABLE_ANALYTICS,
-    CONF_USE_TCP,
-    DEFAULT_USE_TCP,
+    CONF_TRANSPORT,
+    DEFAULT_TRANSPORT,
+    TRANSPORT_TCP,
     DEFAULT_TCP_UPDATE_INTERVAL,
     TCP_WEB_REFRESH,
     TCP_STATE_CHECK_GAP,
@@ -47,6 +48,7 @@ from .tcp_client import (
     TcpError,
     TcpPartitionError,
     decode_part_byte,
+    read_firmware,
 )
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
@@ -153,7 +155,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._tcp_retry_at = 0.0
         self._tcp_backoff = TCP_RETRY_MIN
         self._tcp_sent = False
-        if not second_pin and opts.get(CONF_USE_TCP, DEFAULT_USE_TCP):
+        self._probed_firmware = None
+        if not second_pin and opts.get(CONF_TRANSPORT, DEFAULT_TRANSPORT) == TRANSPORT_TCP:
             if SigmaTcpClient.pin_usable(self.client.pin):
                 self.tcp = SigmaTcpClient(base, self.client.pin)
                 # The alarm entity calls client.perform_action; send it over TCP when
@@ -329,6 +332,20 @@ class SigmaCoordinator(DataUpdateCoordinator):
             "ac_power": self._web["ac_power"],
             "zones": zones,
         }
+
+    @property
+    def firmware(self):
+        """Panel firmware, from the TCP greeting (read at start-up in either mode)."""
+        if self.tcp is not None and self.tcp.firmware:
+            return self.tcp.firmware
+        return self._probed_firmware
+
+    def probe_firmware(self):
+        """Read the firmware version once; no login, so no session is disturbed."""
+        self._probed_firmware = read_firmware(sanitize_host(self.entry.data[CONF_HOST]))
+        if self._probed_firmware:
+            _LOGGER.info("Sigma panel firmware %s", self._probed_firmware)
+        return self._probed_firmware
 
     def close_tcp(self):
         if self.tcp is not None:

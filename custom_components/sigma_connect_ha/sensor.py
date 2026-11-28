@@ -78,7 +78,6 @@ class SigmaSensor(CoordinatorEntity, SensorEntity):
             "name": "Sigma Alarm",
             "manufacturer": "Sigma",
             "model": "Ixion",
-            "sw_version": "1.0.0",
         }
 
 

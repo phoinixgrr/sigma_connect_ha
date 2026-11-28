@@ -94,8 +94,8 @@ async def start_integration(
         "pin": pin,
     }
     entry.options = dict(options or {})
-    if tcp is not None:  # a FakeTcpPanel for port 5052; without one, TCP stays off
-        entry.options.setdefault("use_tcp", True)
+    if tcp is not None:  # a FakeTcpPanel for port 5052; without one, the default (web) applies
+        entry.options.setdefault("transport", "tcp")
 
     coordinator = SigmaCoordinator(hass, entry)
     # The integration always builds http://<host>:5053; point it at the simulator instead.
