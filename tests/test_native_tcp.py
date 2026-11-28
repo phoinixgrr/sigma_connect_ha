@@ -136,6 +136,13 @@ async def test_polls_over_tcp_without_web_requests(sim_panel, sim_tcp_factory):
     assert sim.coordinator.update_interval.total_seconds() == 0.5  # the TCP default
 
 
+async def test_analytics_report_the_tcp_connection(sim_panel, sim_tcp_factory):
+    await start_integration(sim_panel, tcp=sim_tcp_factory(sim_panel), options={"tcp_update_interval": 0.2})
+    assert len(sim_panel.analytics) == 1
+    config = sim_panel.analytics[0]["config"]
+    assert config["transport"] == "tcp" and config["tcp_update_interval"] == 0.2
+
+
 async def test_configured_interval_is_used(sim_panel, sim_tcp_factory):
     sim = await start_integration(sim_panel, tcp=sim_tcp_factory(sim_panel),
                                   options={"tcp_update_interval": 0.4, "update_interval": 10})
