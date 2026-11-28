@@ -38,7 +38,7 @@
         },
         "data_description": {
           "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "transport": "Native TCP polls at the status check interval above. One PIN only. Zone names, battery and mains power still come from the web interface."
+          "transport": "Battery voltage and mains power are still read from the web interface, once a minute."
         }
       }
     }
