@@ -21,13 +21,17 @@ It talks to the panel in one of two ways, which you choose in the settings:
 
 ## Features
 
-- **Alarm status**: Disarmed, Armed (away) or Perimeter (stay)
+- **Alarm status**: Disarmed, Armed (away) or Perimeter (stay), and Triggered over native TCP
 - **Arming and disarming**: away, stay and disarm
+- **Zone binary sensors**: one open/closed binary sensor per zone, for automations and dashboards
 - **Zone sensors**: open/closed and bypass state for every zone
+- **Zone bypass switches** (native TCP): bypass a zone, or remove its bypass, from Home Assistant
 - **Bypassed zones**: whether the partition is armed with bypassed zones
 - **Battery voltage** and **mains (AC) power**
-- **Two partitions (optional)**: a second alarm entity and zone sensors for panels with a PIN per partition
+- **Two partitions (optional)**: a second alarm entity and zone sensors, on their own device, for panels with a PIN per partition; over native TCP, a PIN that reaches both partitions is detected automatically
 - **Native TCP (optional)**: fast polling over the panel's own protocol
+- **Alarm history** (native TCP): the panel's event and action log through the `sigma_connect_ha.get_history` action
+- **Diagnostics**: a panel connection sensor, a response time sensor (off by default), and **Download diagnostics** with credentials removed
 - **Device information**: panel model, firmware and Ixion module version
 
 ![Demo HA Integration](./images/demo.png "Sigma Alarm Demo HA Integration")
@@ -97,6 +101,15 @@ Good to know:
 - The alarm entity's `transport` attribute shows which connection is in use. To go back, set **Connection** to **Web interface**.
 - Tested on **AEOLUS v12.0** with **Ixion v1.3.9** (one partition). Two partitions over TCP are tested against the simulator only; reports from two-partition panels are welcome.
 
+Native TCP also adds:
+
+- **Triggered.** While an alarm is in progress, the alarm entity is **Triggered** (bit `0x20` of the panel's state code). The web interface has no wording for it.
+- **Zone bypass switches**, one per zone. Each command is sent once and only reported as done when the panel's bypass list confirms it. The panel can refuse a bypass (for example while armed); Home Assistant then shows the panel's reason. The switches are configuration entities, so Home Assistant does not expose them to voice assistants unless you choose to.
+- **Partition detection.** With one PIN, the integration checks at start-up whether that PIN also reaches partition 2, and adds it if so. A partition the panel lists but doesn't use is ignored.
+- **History.** Call the **Sigma Alarm: Get alarm history** action (`sigma_connect_ha.get_history`) from **Developer tools → Actions** or a script. It returns one page of events or actions; use **Starting record** for older pages, or a **Date**.
+
+Bypass and history come from [@dimvas243](https://github.com/dimvas243)'s work on AEOLUS 10.3 and aren't tested on firmware 12.0 yet.
+
 The protocol is documented in [docs/tcp-protocol.md](docs/tcp-protocol.md), and how it was checked on a real panel in [docs/reverse-engineering.md](docs/reverse-engineering.md).
 
 ## Two partitions
@@ -107,6 +120,7 @@ This adds:
 
 - **Sigma Alarm Partition 2**: a second alarm entity, armed and disarmed independently of partition 1
 - partition 2 alarm status, bypassed zones, and zone status and bypass sensors
+- a **Sigma Alarm Partition 2** device for these entities, under the panel's device
 
 Battery voltage and mains power belong to the whole panel, so they stay single sensors. Partition 1 keeps its existing entities and entity IDs. With the field empty, nothing changes.
 
@@ -213,6 +227,7 @@ The end-to-end tests run the real coordinator, clients, sensors and alarm entiti
 - `tests/test_simulated_single_pin.py` records the exact requests and entities of a single-partition setup. If a change makes one of these tests fail, it changes behaviour for single-partition users, so make sure that's intended.
 - `tests/test_simulated_two_pin.py` covers two-partition (two PIN) setups.
 - `tests/test_native_tcp.py` covers the TCP protocol and the native TCP connection, with one and two partitions.
+- `tests/test_zone_controls_and_history.py` covers the zone binary sensors, bypass switches, triggered state, partition detection, history and diagnostics.
 
 The simulator's pages and replies are synthetic: they follow what the integration's parsers expect (and, for TCP, what was seen on a real panel). Passing tests mean the integration's logic is right, not that a specific panel or firmware version works.
 

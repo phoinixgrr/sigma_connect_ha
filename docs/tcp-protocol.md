@@ -163,7 +163,9 @@ cloud's own numbering, not this byte. **app**
 
 ## History
 
-**fork**, not tested here.
+**fork**, not tested here. The integration's `get_history` action sends `event_from=N,START`,
+`action_from=N,START`, `events=N,DD-MM-YYYY` or `actions=N,DD-MM-YYYY`, and returns any record that does not
+match the layout below as raw text.
 
 ```
 #EventsStart#                       or #EventsContinue# for later pages
@@ -196,7 +198,8 @@ The status block has no battery voltage or mains power field. The web interface 
 1. `PART` values for a triggered alarm, exit and entry delays.
 2. `PGM`, `TEMP` and `THERM` encodings.
 3. Whether a PIN that reaches several partitions sees them all through `partition=N`.
-4. History, `unique` and zone bypass on firmware 12.0. (`arm=1`, `home=1` and `disarm=1` are confirmed.)
+4. History, `unique` and zone bypass on firmware 12.0. (`arm=1`, `home=1` and `disarm=1` are confirmed.) The
+   integration sends `bypass_on=Z` and `bypass_off=Z` after `partition=N`, once, and checks `BYPASS` afterwards.
 5. Whether the panel ever sends anything unasked. The fork saw nothing while listening.
 
 ## How the integration uses it

@@ -8,11 +8,14 @@ from homeassistant.helpers import config_validation as cv
 from .const import DOMAIN
 from .coordinator import SigmaCoordinator
 
-PLATFORMS = ["sensor", "alarm_control_panel"]
+PLATFORMS = ["sensor", "alarm_control_panel", "binary_sensor", "switch"]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 async def async_setup(hass: HomeAssistant, _: ConfigType) -> bool:
-    """YAML setup (unused)."""
+    """Register the integration's actions (no YAML setup)."""
+    from .services import async_register_services
+
+    async_register_services(hass)
     return True
 
 

@@ -46,6 +46,7 @@ from .tcp_client import (
     TcpCommandRefused,
     TcpError,
     TcpPartitionError,
+    TRIGGERED_BIT,
     decode_part_byte,
 )
 from homeassistant.core import callback
@@ -162,6 +163,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._tcp_logged = False
         self._tcp_partition = None       # the partition whose PIN the TCP session uses
         self._stopped = False
+        self.last_error = None           # why the last poll failed, for the connection sensor
+        self.response_ms = None          # how long the last panel read took
         if use_tcp:
             self.transport = "tcp"
             self._tcp_pins = {"1": self.client.pin}
@@ -172,8 +175,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
                 self._tcp_blocked = "native TCP needs numeric alarm PINs; enter them under Configure"
             # The alarm entities call the client; send their commands over TCP instead.
             self.client.perform_action = self.perform_action
-            if second_pin:
-                self.client.perform_partition_action = self.perform_partition_action
+            self.client.perform_partition_action = self.perform_partition_action
 
     async def _async_update_data(self):
         # Polling must not run while an arm/disarm action is in progress.
@@ -183,9 +185,11 @@ class SigmaCoordinator(DataUpdateCoordinator):
                     data = await self.hass.async_add_executor_job(self._retry_with_backoff)
                     self._last_data = data
                     self._consecutive_failures = 0
+                    self.last_error = None
                     return data
                 except Exception as err:
                     self._consecutive_failures += 1
+                    self.last_error = str(err)
                     if (
                         self._last_data is not None
                         and self._consecutive_failures < self.max_consecutive_failures
@@ -230,11 +234,15 @@ class SigmaCoordinator(DataUpdateCoordinator):
             raise UpdateFailed("Sigma: unloaded")
         two = len(self.partition_ids) == 2
         if self.tcp is None:
-            return self._fetch_partitions() if two else self._fetch_web()
+            started = time.monotonic()
+            data = self._fetch_partitions() if two else self._fetch_web()
+            self.response_ms = round((time.monotonic() - started) * 1000)
+            return data
         if self._web is None:
             # The first read of zone names and power, over the web, before TCP.
             if not two:
-                return self._fetch_web()
+                data = self._fetch_web()
+                return self._discover_partitions(data)
             data = self._fetch_partitions()
             self._web = {key: value for key, value in data.items() if key != "partition_2"}
             self._web2 = dict(data["partition_2"])
@@ -256,7 +264,56 @@ class SigmaCoordinator(DataUpdateCoordinator):
 
     # ------------------------------------------------------------------ native TCP
 
+    def _discover_partitions(self, data):
+        """Start-up, one PIN over TCP: does that PIN also reach partition 2?
+
+        A PIN can reach both partitions (the panel's own numbering). PARMASK alone is not
+        proof: a single-partition panel can advertise two, and then answers partition=2
+        with partition 1's status. Only a partition 2 status with zones counts.
+        """
+        if self._tcp_blocked:
+            return data
+        try:
+            first = self._tcp_session("1")
+            if 2 not in first.partitions:
+                return data
+            second = self.tcp.probe(2)
+            if second is None or not second.zones:
+                _LOGGER.debug("Sigma native TCP: partition 2 is advertised but not in use")
+                return data
+            names = self.tcp.zone_names(2)
+        except (TcpAuthError, TcpPartitionError) as err:
+            # Never retry a rejected PIN: the panel can block it.
+            self._tcp_blocked = f"{err}. Not retrying; check the PIN under Configure"
+            self.tcp.close()
+            _LOGGER.error("Sigma native TCP: %s", self._tcp_blocked)
+            return data
+        except (TcpError, OSError) as err:
+            self.tcp.close()
+            _LOGGER.warning("Sigma native TCP: could not check for a second partition (%s); "
+                            "reload the integration to check again", err)
+            return data
+        self._web2 = {"zones": [
+            {"zone": str(number), "description": names.get(number, ""),
+             "status": "Open" if zone.open else "Closed", "bypass": zone.bypassed}
+            for number, zone in sorted(second.zones.items())
+        ]}
+        self._tcp_pins["2"] = self._tcp_pins["1"]
+        self.partition_ids = ("1", "2")
+        _LOGGER.info("Sigma native TCP: the PIN also reaches partition 2 (%d zones)", len(second.zones))
+        data = dict(data)
+        data["zones_available"] = True
+        data["partition_2"] = self._tcp_data(second, "2")
+        return data
+
     def _tcp_status(self, partition="1"):
+        started = time.monotonic()
+        status = self._tcp_session(partition)
+        self.response_ms = round((time.monotonic() - started) * 1000)
+        return status
+
+    def _tcp_session(self, partition="1"):
+        """Status of ``partition``, logging in with its PIN first when needed."""
         if self.tcp.use_pin(self._tcp_pins[partition]):
             # Switching partition PIN: a new session, and the panel needs a moment first.
             time.sleep(TCP_PIN_SWITCH_DELAY)
@@ -358,8 +415,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
 
     def _learn(self, value, status):
         """Compare the state on the web page with what the TCP byte decodes to."""
-        if not status:
-            return
+        if not status or value & TRIGGERED_BIT:
+            return  # the web page has no wording for an alarm in progress
         current = self._tcp_state_value(value)
         if current != status:
             _LOGGER.warning(
@@ -372,6 +429,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
         return self._tcp_state_value(status.part_byte(int(partition)))
 
     def _tcp_state_value(self, value):
+        if value & TRIGGERED_BIT:
+            return "Triggered"
         return self._tcp_states.get(value) or decode_part_byte(value)
 
     def _tcp_data(self, status, partition="1"):
@@ -428,6 +487,34 @@ class SigmaCoordinator(DataUpdateCoordinator):
 
     def perform_action(self, action, partition="1"):
         """Arm, stay or disarm over TCP; runs in the executor."""
+        return self._tcp_locked(action, lambda: self._tcp_action(action, partition))
+
+    def perform_bypass(self, partition, zone, bypassed):
+        """Bypass a zone, or remove its bypass, over TCP; runs in the executor."""
+        if self.tcp is None:
+            raise HomeAssistantError("Zone bypass needs the native TCP connection")
+        action = "bypass" if bypassed else "unbypass"
+        return self._tcp_locked(action, lambda: self._tcp_bypass(str(partition), int(zone), bypassed))
+
+    def get_history(self, partition, kind, start=1, day=None):
+        """One page of the panel's event or action history; runs in the executor."""
+        if self.tcp is None:
+            raise HomeAssistantError("The alarm history needs the native TCP connection")
+        partition = str(partition)
+        if partition not in self.partition_ids:
+            raise HomeAssistantError(f"Partition {partition} is not set up")
+
+        def read():
+            self._tcp_status(partition)  # that partition's PIN and session
+            return self.tcp.history(int(partition), kind, start, day)
+
+        page = self._tcp_locked("history", read)
+        if page is False:
+            raise HomeAssistantError("Sigma: busy, try again")
+        return page
+
+    def _tcp_locked(self, action, operation):
+        """Run ``operation`` under the action lock; a command is never sent twice."""
         if self._tcp_blocked:
             raise HomeAssistantError(f"Sigma: {self._tcp_blocked}")
         try:
@@ -439,7 +526,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
             return False
         self._tcp_sent = False
         try:
-            return self._tcp_action(action, partition)
+            return operation()
         except TcpCommandRefused as err:
             _LOGGER.error("[ACTION] The panel refused '%s': %s", action, err)
             raise HomeAssistantError(f"The alarm panel refused the command: {err}") from err
@@ -494,6 +581,34 @@ class SigmaCoordinator(DataUpdateCoordinator):
                     "[ACTION FAILED] '%s' did not reach %s within %.0f s (state byte 0x%02x)",
                     action, desired, TCP_ACTION_TIMEOUT, status.part_byte(int(partition)),
                 )
+                return False
+            time.sleep(0.2)
+            status = self._tcp_status(partition)
+
+    def _tcp_bypass(self, partition, zone, bypassed):
+        if partition not in self.partition_ids:
+            raise HomeAssistantError(f"Partition {partition} is not set up")
+        status = self._tcp_status(partition)  # selects the partition the command acts on
+        if zone not in status.zones:
+            raise HomeAssistantError(f"Zone {zone} is not in partition {partition}")
+        word = "bypassed" if bypassed else "not bypassed"
+        if status.zones[zone].bypassed == bypassed:
+            _LOGGER.info("[ACTION] Zone %s is already %s", zone, word)
+            self._publish(status, partition)
+            return True
+        self._tcp_sent = True
+        _LOGGER.debug("[ACTION] Zone %s: sending bypass %s over TCP", zone, "on" if bypassed else "off")
+        status = self.tcp.bypass(zone, bypassed)
+        deadline = time.monotonic() + TCP_ACTION_TIMEOUT
+        while True:
+            reading = status.zones.get(zone)
+            if status.partition in (None, int(partition)) and reading and reading.bypassed == bypassed:
+                _LOGGER.info("[ACTION SUCCESS] Zone %s is %s (partition %s)", zone, word, partition)
+                self._publish(status, partition)
+                return True
+            if time.monotonic() > deadline:
+                _LOGGER.error("[ACTION FAILED] Zone %s did not become %s within %.0f s",
+                              zone, word, TCP_ACTION_TIMEOUT)
                 return False
             time.sleep(0.2)
             status = self._tcp_status(partition)

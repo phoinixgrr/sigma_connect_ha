@@ -7,7 +7,15 @@ from homeassistant.components.alarm_control_panel import (
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from homeassistant.exceptions import HomeAssistantError
+from .helpers import partition_device_info
 from .partition_client import ActionNotAllowedError
+
+STATES = {
+    "Disarmed": AlarmControlPanelState.DISARMED,
+    "Armed": AlarmControlPanelState.ARMED_AWAY,
+    "Armed Perimeter": AlarmControlPanelState.ARMED_HOME,
+    "Triggered": AlarmControlPanelState.TRIGGERED,  # native TCP only
+}
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -42,14 +50,7 @@ class SigmaAlarmPanel(CoordinatorEntity, AlarmControlPanelEntity):
     @property
     def alarm_state(self):
         """Translate integration status to HA alarm panel states."""
-        status = self.coordinator.data.get("status")
-        if status == "Disarmed":
-            return AlarmControlPanelState.DISARMED
-        if status == "Armed":
-            return AlarmControlPanelState.ARMED_AWAY
-        if status == "Armed Perimeter":
-            return AlarmControlPanelState.ARMED_HOME
-        return None
+        return STATES.get(self.coordinator.data.get("status"))
 
     @property
     def extra_state_attributes(self):
@@ -122,14 +123,11 @@ class PartitionAlarmPanel(SigmaAlarmPanel):
         data = self.coordinator.data or {}
         if self.partition == "2":
             data = data.get("partition_2") or {}
-        status = data.get("status")
-        if status == "Disarmed":
-            return AlarmControlPanelState.DISARMED
-        if status == "Armed":
-            return AlarmControlPanelState.ARMED_AWAY
-        if status == "Armed Perimeter":
-            return AlarmControlPanelState.ARMED_HOME
-        return None
+        return STATES.get(data.get("status"))
+
+    @property
+    def device_info(self):
+        return partition_device_info(self.entry, self.partition)
 
     @property
     def available(self):

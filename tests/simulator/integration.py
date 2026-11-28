@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import MagicMock
 
-from custom_components.sigma_connect_ha import alarm_control_panel, sensor
+from custom_components.sigma_connect_ha import alarm_control_panel, binary_sensor, sensor, switch
 from custom_components.sigma_connect_ha.const import DOMAIN
 from custom_components.sigma_connect_ha.coordinator import SigmaCoordinator
 
@@ -24,6 +24,8 @@ class SimulatedIntegration:
         self.coordinator = coordinator
         self.sensors: list = []
         self.alarm_panels: list = []
+        self.binary_sensors: list = []
+        self.switches: list = []
         self._tasks: list[asyncio.Task] = []
 
     async def refresh(self) -> None:
@@ -43,12 +45,18 @@ class SimulatedIntegration:
         return self.alarm_panels[0]
 
     def entity(self, name: str):
-        return next(e for e in self.sensors + self.alarm_panels if e.name == name)
+        entities = self.sensors + self.alarm_panels + self.binary_sensors + self.switches
+        return next(e for e in entities if e.name == name)
 
     def snapshot(self) -> list[tuple]:
-        """(unique_id, name, value, available) for every entity."""
+        """(unique_id, name, value, available) for every sensor and alarm entity.
+
+        The response time differs from poll to poll, so it is left out.
+        """
         rows = []
         for e in self.sensors + self.alarm_panels:
+            if e.unique_id.endswith("_response_time"):
+                continue
             if hasattr(e, "alarm_state"):
                 value = e.alarm_state.value if e.alarm_state is not None else None
             else:
@@ -113,6 +121,8 @@ async def start_integration(
     hass.data[DOMAIN] = {entry.entry_id: {"coordinator": coordinator, "config": entry.data}}
     await sensor.async_setup_entry(hass, entry, sim.sensors.extend)
     await alarm_control_panel.async_setup_entry(hass, entry, sim.alarm_panels.extend)
-    for entity in sim.sensors + sim.alarm_panels:
+    await binary_sensor.async_setup_entry(hass, entry, sim.binary_sensors.extend)
+    await switch.async_setup_entry(hass, entry, sim.switches.extend)
+    for entity in sim.sensors + sim.alarm_panels + sim.binary_sensors + sim.switches:
         entity.hass = hass
     return sim
