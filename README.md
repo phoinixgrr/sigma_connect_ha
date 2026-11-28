@@ -36,6 +36,12 @@ It talks to the panel in one of two ways, which you choose in the settings:
 
 ![Demo HA Integration](./images/demo.png "Sigma Alarm Demo HA Integration")
 
+### What you can build with it
+
+![A security dashboard built on the integration's entities](./images/dashboard-demo.png "Security dashboard built with the Sigma Alarm entities")
+
+A security dashboard made only from this integration's entities, with native TCP: alarm state and controls, mains power and battery, bypassed zones and the connection; every zone with how long it has been in its state and how often it opened in the last 24 hours (from Home Assistant's own history of the zone binary sensors); and the panel's own log from **Sigma Last Action** and **Sigma Last Event**, where one arm or disarm with its automatic bypasses becomes a single line. The dashboard itself is not part of the integration: it uses [button-card](https://github.com/custom-cards/button-card) and is shown as an example.
+
 ## Installation
 
 ### Option 1: HACS (recommended)
