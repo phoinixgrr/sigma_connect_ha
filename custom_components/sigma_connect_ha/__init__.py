@@ -76,10 +76,12 @@ def _remove_stale_entities(hass: HomeAssistant, entry: ConfigEntry, coordinator)
     if stale:
         _LOGGER.info("Sigma: removed %d entities the web interface cannot provide", len(stale))
     if coordinator.tcp is None and "2" not in coordinator.partition_ids:
+        # This entry's own devices: async_get_device(identifiers=...) is deprecated (2027.8).
         dev_reg = dr.async_get(hass)
-        device = dev_reg.async_get_device(identifiers={(DOMAIN, f"{entry.entry_id}_partition_2")})
-        if device is not None:
-            dev_reg.async_remove_device(device.id)
+        partition_2 = (DOMAIN, f"{entry.entry_id}_partition_2")
+        for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+            if partition_2 in device.identifiers:
+                dev_reg.async_remove_device(device.id)
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:

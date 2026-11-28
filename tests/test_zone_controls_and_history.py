@@ -515,7 +515,10 @@ def test_stale_entities_and_the_partition_2_device_are_removed(monkeypatch):
     monkeypatch.setattr(integration.er, "async_get", lambda hass: ent_reg)
     monkeypatch.setattr(integration.er, "async_entries_for_config_entry", lambda reg, entry_id: entries)
     monkeypatch.setattr(integration.dr, "async_get", lambda hass: dev_reg)
+    devices = [MagicMock(id="d1", identifiers={("sigma_connect_ha", "s")}),
+               MagicMock(id="d2", identifiers={("sigma_connect_ha", "s_partition_2")})]
+    monkeypatch.setattr(integration.dr, "async_entries_for_config_entry", lambda reg, entry_id: devices)
     coordinator = MagicMock(tcp=None, partition_ids=("1",))
     integration._remove_stale_entities(MagicMock(), MagicMock(entry_id="s"), coordinator)
     assert [c.args[0] for c in ent_reg.async_remove.call_args_list] == ["e.0", "e.1", "e.2"]
-    dev_reg.async_remove_device.assert_called_once()
+    dev_reg.async_remove_device.assert_called_once_with("d2")  # only the partition 2 device
