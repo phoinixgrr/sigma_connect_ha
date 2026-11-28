@@ -126,7 +126,9 @@ class _Handler(socketserver.StreamRequestHandler):
             if not re.fullmatch(r"\d{2}-\d{2}-\d{4}", self._read() or ""):
                 return
             self._write(f"Version {fake.firmware} OK", "")
-            line = self._read() or ""
+            line = self._read()
+            if line is None:  # the client hung up after the greeting (firmware probe)
+                return
             fake.received.append("code=****" if line.startswith("code=") else line)
             pin = line[5:] if line.startswith("code=") else None
             with panel._lock:
