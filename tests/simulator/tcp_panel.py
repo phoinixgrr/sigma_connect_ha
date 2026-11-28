@@ -43,6 +43,10 @@ class FakeTcpPanel:
         # Faults.
         self.refuse_commands: str | None = None  # answer commands with "ERROR: <text>"
         self.drop_after_command = False  # change state, then close without replying
+        self.triggered: set[str] = set()  # partitions with an alarm in progress (bit 0x20)
+        self.history: dict[str, list[str]] = {"events": [], "actions": []}  # records, newest first
+        self.history_page = 2  # records per page
+        self.no_history = False  # answer history commands with an error, like unknown firmware
 
         self._active: socket.socket | None = None
         self._server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _Handler, bind_and_activate=True)
@@ -92,7 +96,8 @@ class FakeTcpPanel:
         part = self.panel.partitions[partition]
         part_bytes = ["00"] * 4
         for number, p in self.panel.partitions.items():
-            part_bytes[int(number) - 1] = f"{self.state_bytes[p.state]:02X}"
+            value = self.state_bytes[p.state] | (0x20 if number in self.triggered else 0)
+            part_bytes[int(number) - 1] = f"{value:02X}"
         zones = [(int(z.zone), z) for z in part.zones]
         lines = [
             f"PARMASK={self.parmask:02X}",
@@ -106,6 +111,14 @@ class FakeTcpPanel:
         if self.trailing_alarm_line:
             lines.append("ALARM= 00")
         return lines
+
+    def history_lines(self, kind: str, start: int) -> list[str]:
+        prefix = kind.capitalize()
+        records = self.history[kind]
+        page = records[start - 1:start - 1 + self.history_page]
+        more = start - 1 + self.history_page < len(records)
+        return [f"#{prefix}{'Start' if start == 1 else 'Continue'}#", *page,
+                f"#{prefix}{'More' if more else 'End'}#"]
 
 
 class _Handler(socketserver.StreamRequestHandler):
@@ -150,7 +163,9 @@ class _Handler(socketserver.StreamRequestHandler):
                 with panel._lock:
                     if line == "status":
                         self._write("", *fake.status_block(partition))
-                    elif command == "partition" and arg in panel.partitions:
+                    elif command == "partition":
+                        # A partition this PIN cannot reach, or one that does not exist,
+                        # gets the current partition's status (firmware 12.0 does this).
                         if arg in reachable:
                             partition = arg
                         self._write("", *fake.status_block(partition))
@@ -158,12 +173,29 @@ class _Handler(socketserver.StreamRequestHandler):
                         names = panel.partitions[arg].zones if arg in reachable else []
                         self._write("#ZonesStart#", *(f"{z.zone} {z.description}" for z in names),
                                     "#ZonesEnd#")
+                    elif command in ("bypass_on", "bypass_off"):
+                        zone = next((z for z in panel.partitions[partition].zones if z.zone == arg), None)
+                        if zone is None:
+                            self._write("ERROR: Invalid zone")
+                            continue
+                        fake.commands.append(line)
+                        if fake.refuse_commands:
+                            self._write(f"ERROR: {fake.refuse_commands}")
+                            continue
+                        zone.bypassed = command == "bypass_on"
+                        self._write("", *fake.status_block(partition))
+                    elif command in ("event_from", "action_from") and not fake.no_history:
+                        _, _, start = arg.partition(",")
+                        kind = "events" if command == "event_from" else "actions"
+                        self._write(*fake.history_lines(kind, int(start)))
                     elif command in COMMANDS and arg in reachable:
                         fake.commands.append(line)
                         if fake.refuse_commands:
                             self._write(f"ERROR: {fake.refuse_commands}")
                             continue
                         panel.partitions[arg].state = COMMANDS[command]
+                        if command == "disarm":
+                            fake.triggered.discard(arg)  # disarming ends the alarm
                         if fake.drop_after_command:
                             return
                         self._write("", *fake.status_block(partition))

@@ -163,7 +163,9 @@ cloud's own numbering, not this byte. **app**
 
 ## History
 
-**fork**, not tested here.
+**live** on firmware 12.0 (events and actions, first page). The integration's `get_history` action sends `event_from=N,START`,
+`action_from=N,START`, `events=N,DD-MM-YYYY` or `actions=N,DD-MM-YYYY`, and returns any record that does not
+match the layout below as raw text.
 
 ```
 #EventsStart#                       or #EventsContinue# for later pages
@@ -173,7 +175,9 @@ cloud's own numbering, not this byte. **app**
 ```
 
 Each record has an index, the panel's local date and time, the partition, an icon number and a free-text
-description. Action history uses the same layout with `Actions` in the markers.
+description. On firmware 12.0 index 1 is the newest record, system events have partition 0 (for example the
+daily `KΩΔIKOΣ TEST` at 00:05), and the actions include arming, disarming and bypass records such as
+`AΦOΠΛIΣH AΠO KΩΔIKO 1`, `AΠOMAKPYΣMENH AΦOΠΛIΣH` and `BYPASS ZΩNHΣ 14 ...`. **live** Action history uses the same layout with `Actions` in the markers.
 
 ## Control commands
 
@@ -196,7 +200,9 @@ The status block has no battery voltage or mains power field. The web interface 
 1. `PART` values for a triggered alarm, exit and entry delays.
 2. `PGM`, `TEMP` and `THERM` encodings.
 3. Whether a PIN that reaches several partitions sees them all through `partition=N`.
-4. History, `unique` and zone bypass on firmware 12.0. (`arm=1`, `home=1` and `disarm=1` are confirmed.)
+4. `unique` on firmware 12.0. History, zone bypass (`bypass_on=Z`, `bypass_off=Z` after `partition=N`, checked
+   against `BYPASS`), `arm=1`, `home=1` and `disarm=1` are confirmed. **live** Disarming restores every bypassed
+   zone: the action history shows `EΠANAΦOPA BYPASS ZΩNHΣ ...` for each one right after the disarm. **live**
 5. Whether the panel ever sends anything unasked. The fork saw nothing while listening.
 
 ## How the integration uses it

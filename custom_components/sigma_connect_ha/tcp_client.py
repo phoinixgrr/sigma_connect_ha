@@ -89,12 +89,17 @@ def parse_status(lines: list[str]) -> TcpStatus:
     return TcpStatus(partition, partitions, part_bytes, zones)
 
 
+TRIGGERED_BIT = 0x20
+
+
 def decode_part_byte(value: int) -> str:
     """Best guess for a state byte the web interface has not confirmed yet.
 
     This is the decoding reported for AEOLUS firmware 10.3 (issue #8). The coordinator
     only uses it when it cannot check the byte against the web interface.
     """
+    if value & TRIGGERED_BIT:
+        return "Triggered"
     mode = value & 0x0F
     if mode in (0, 1):
         return "Disarmed"
@@ -103,10 +108,55 @@ def decode_part_byte(value: int) -> str:
     return "Armed Perimeter"
 
 
+@dataclass(frozen=True)
+class HistoryPage:
+    records: list[dict]
+    has_more: bool
+
+
+HISTORY_RECORD = re.compile(
+    r"\s*(\d+)\s+(\d{2}-\d{2}-\d{4})\s+(\d{1,2}:\d{2}(?::\d{2})?)\s+(\d+)\s+(\d+)\s*(.*)"
+)
+
+
+def parse_history(lines: list[str]) -> HistoryPage:
+    """One page of events or actions (see docs/tcp-protocol.md, History).
+
+    The layout is the one reported for firmware 10.3; a record that does not match it is
+    returned as raw text rather than dropped, so other firmware still shows something.
+    """
+    records = []
+    for text in lines[1:-1]:
+        match = HISTORY_RECORD.fullmatch(text)
+        if match is None:
+            records.append({"raw": text.strip()})
+            continue
+        index, day, clock, partition, icon, description = match.groups()
+        records.append({
+            "index": int(index),
+            "date": day,
+            "time": clock,
+            "partition": int(partition),
+            "icon": int(icon),
+            "description": description.strip(),
+        })
+    return HistoryPage(records, lines[-1].endswith("More#"))
+
+
+def parse_zone_names(lines: list[str]) -> dict[int, str]:
+    names = {}
+    for text in lines[1:-1]:
+        match = re.fullmatch(r"\s*(\d+)(?:[ \t]+(.*))?", text)
+        if match:
+            names[int(match[1])] = (match[2] or "").strip()
+    return names
+
+
 class SigmaTcpClient:
     """One persistent, authenticated connection to the panel."""
 
     COMMANDS = {"arm": "arm", "stay": "home", "disarm": "disarm"}
+    HISTORY = {"events": "event_from", "actions": "action_from"}
 
     def __init__(self, host: str, pin: str, port: int = TCP_PORT) -> None:
         self.host = host
@@ -185,6 +235,18 @@ class SigmaTcpClient:
             raise TcpError("Not connected")
         self._sock.sendall((line + "\n").encode("ascii"))
 
+    def _framed(self, starts: tuple[str, ...], ends: tuple[str, ...]) -> list[str]:
+        """Lines from a start marker to an end marker, such as #ZonesStart# ... #ZonesEnd#."""
+        lines: list[str] = []
+        for _ in range(MAX_LINES):
+            text = self._nonblank().strip()
+            if not lines and text not in starts:
+                raise TcpError(f"Unexpected reply: {text[:20]!r}")
+            lines.append(text)
+            if text in ends:
+                return lines
+        raise TcpError("Reply too long")
+
     def _status_block(self) -> TcpStatus:
         lines: list[str] = []
         for _ in range(MAX_LINES):
@@ -238,21 +300,15 @@ class SigmaTcpClient:
             self.close()
             raise TcpError(f"Login failed ({err})") from err
 
-    def status(self, partition: int = 1) -> TcpStatus:
-        """Select ``partition`` and read its status, reconnecting if needed."""
+    def _select(self, partition: int) -> TcpStatus:
+        self._send(f"partition={partition}")
+        return self._status_block()
+
+    def _reading(self, read):
+        """Run a read-only exchange, reconnecting once if a reused connection died."""
         reused = self._sock is not None
         if not reused:
             self.connect()
-
-        def read():
-            self._send(f"partition={partition}")
-            result = self._status_block()
-            if result.partition not in (None, partition):
-                raise TcpPartitionError(
-                    f"Asked for partition {partition}, the panel answered for {result.partition}"
-                )
-            return result
-
         try:
             return self._run(read)
         except (TcpAuthError, TcpPartitionError, TcpCommandRefused):
@@ -264,13 +320,71 @@ class SigmaTcpClient:
             self.connect()
             return self._run(read)
 
+    def status(self, partition: int = 1) -> TcpStatus:
+        """Select ``partition`` and read its status, reconnecting if needed."""
+
+        def read():
+            result = self._select(partition)
+            if result.partition not in (None, partition):
+                raise TcpPartitionError(
+                    f"Asked for partition {partition}, the panel answered for {result.partition}"
+                )
+            return result
+
+        return self._reading(read)
+
+    def probe(self, partition: int) -> TcpStatus | None:
+        """The status of ``partition`` if this PIN reaches it, else None.
+
+        Some panels advertise a partition in PARMASK that is not in use; selecting it then
+        returns another partition's status (firmware 12.0) or no zones.
+        """
+
+        def read():
+            result = self._select(partition)
+            return result if result.partition == partition else None
+
+        return self._reading(read)
+
+    def zone_names(self, partition: int) -> dict[int, str]:
+        """Zone names of ``partition`` (zones=N)."""
+
+        def read():
+            self._send(f"zones={partition}")
+            return parse_zone_names(self._framed(("#ZonesStart#",), ("#ZonesEnd#",)))
+
+        return self._reading(read)
+
+    def history(self, partition: int, kind: str, start: int = 1, day: date | None = None) -> HistoryPage:
+        """One page of the panel's event or action history; read-only."""
+        prefix = kind.capitalize()
+        if day is not None:
+            command = f"{kind}={partition},{day:%d-%m-%Y}"
+        else:
+            command = f"{self.HISTORY[kind]}={partition},{start}"
+
+        def read():
+            self._send(command)
+            return parse_history(self._framed(
+                (f"#{prefix}Start#", f"#{prefix}Continue#"), (f"#{prefix}End#", f"#{prefix}More#")
+            ))
+
+        return self._reading(read)
+
     def command(self, action: str, partition: int = 1) -> TcpStatus:
         """Send arm, stay or disarm once. The caller verifies the result."""
+        return self._once(f"{self.COMMANDS[action]}={partition}")
+
+    def bypass(self, zone: int, bypassed: bool) -> TcpStatus:
+        """Bypass a zone, or remove its bypass, on the selected partition. Sent once."""
+        return self._once(f"{'bypass_on' if bypassed else 'bypass_off'}={zone}")
+
+    def _once(self, line: str) -> TcpStatus:
         if self._sock is None:
             self.connect()
 
         def send():
-            self._send(f"{self.COMMANDS[action]}={partition}")
+            self._send(line)
             return self._status_block()
 
         return self._run(send)

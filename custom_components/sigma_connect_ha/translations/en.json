@@ -51,6 +51,40 @@
         "http": "Web interface (HTTP)",
         "tcp": "Native TCP, port 5052 (experimental) 🚀 (FAST!)"
       }
+    },
+    "history_kind": {
+      "options": {
+        "events": "Events",
+        "actions": "Actions"
+      }
+    }
+  },
+  "services": {
+    "get_history": {
+      "name": "Get alarm history",
+      "description": "Reads one page of the panel's event or action history. Needs the native TCP connection.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Alarm",
+          "description": "Needed only when more than one Sigma Alarm is set up."
+        },
+        "partition": {
+          "name": "Partition",
+          "description": "Partition 1 or 2."
+        },
+        "kind": {
+          "name": "History",
+          "description": "Events (alarms, faults) or actions (arming, disarming)."
+        },
+        "start": {
+          "name": "Starting record",
+          "description": "1 for the newest page; use a later number to read further back."
+        },
+        "date": {
+          "name": "Date",
+          "description": "Only records from this day. Leave the starting record at 1."
+        }
+      }
     }
   }
 }
