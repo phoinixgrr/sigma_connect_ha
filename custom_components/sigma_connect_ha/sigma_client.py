@@ -32,6 +32,10 @@ from .const import (
     DEFAULT_MAX_CONSECUTIVE_FAILURES,
     CONF_ENABLE_ANALYTICS,
     DEFAULT_ENABLE_ANALYTICS,
+    CONF_TRANSPORT,
+    DEFAULT_TRANSPORT,
+    CONF_TCP_UPDATE_INTERVAL,
+    DEFAULT_TCP_UPDATE_INTERVAL,
 )
 # ---------------------------------------------------------------------------
 # Constants
@@ -94,6 +98,8 @@ def post_installation_analytics(
             CONF_MAX_ACTION_ATTEMPTS:   DEFAULT_MAX_ACTION_ATTEMPTS,
             CONF_MAX_CONSECUTIVE_FAILURES: DEFAULT_MAX_CONSECUTIVE_FAILURES,
             CONF_ENABLE_ANALYTICS:      DEFAULT_ENABLE_ANALYTICS,
+            CONF_TRANSPORT:             DEFAULT_TRANSPORT,  # "http" or "tcp"
+            CONF_TCP_UPDATE_INTERVAL:   DEFAULT_TCP_UPDATE_INTERVAL,
         }
         # overlay saved values for these keys only; never send anything else
         if config:

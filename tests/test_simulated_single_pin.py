@@ -181,9 +181,10 @@ async def test_analytics_only_send_the_allowlisted_settings(sim_panel):
     assert set(payload["config"]) == {
         "update_interval", "retry_total", "retry_backoff_factor", "retry_attempts_for_html",
         "max_total_attempts", "max_action_attempts", "max_consecutive_failures",
-        "enable_analytics",
+        "enable_analytics", "transport", "tcp_update_interval",
     }
     assert payload["config"]["update_interval"] == 20.0
+    assert payload["config"]["transport"] == "http"  # the default connection
     text = str(payload)
     assert sim_panel.password not in text and "1234" not in text
 
