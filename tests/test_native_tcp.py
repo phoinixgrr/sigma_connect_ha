@@ -152,22 +152,32 @@ async def test_configured_interval_is_used(sim_panel, sim_tcp_factory):
     assert sim.coordinator.update_interval.total_seconds() == 0.4
 
 
-async def test_unknown_state_byte_is_checked_on_the_web(sim_panel, sim_tcp_factory, monkeypatch):
-    # 0x41 would be guessed as disarmed; the web interface says armed.
+async def test_state_comes_from_tcp_and_the_web_read_corrects_it(sim_panel, sim_tcp_factory, monkeypatch):
+    # 0x41 decodes as disarmed; the panel's web page says armed.
     tcp = sim_tcp_factory(sim_panel, state_bytes={DISARMED: 0x00, ARMED: 0x41, PERIMETER: 0x04})
     sim = await start_integration(sim_panel, tcp=tcp)
     await sim.refresh()
-    monkeypatch.setattr(coordinator_module, "TCP_STATE_CHECK_GAP", 0)
 
     sim_panel.set_state("1", ARMED)
-    await sim.refresh()
-    assert sim.alarm.alarm_state.value == "armed_away"
-    assert sim.coordinator._tcp_states[0x41] == "Armed"
-
     sim_panel.clear_log()
-    await sim.refresh()  # now known: no web check
-    assert _web_requests(sim_panel) == []
+    await sim.refresh()
+    assert _web_reads(sim_panel) == []  # no extra web read for a new state byte
+    assert sim.alarm.alarm_state.value == "disarmed"  # the decoding, until the next web read
+
+    monkeypatch.setattr(coordinator_module, "TCP_WEB_REFRESH", 0)
+    await sim.refresh()  # the periodic web read shows armed and corrects it
     assert sim.alarm.alarm_state.value == "armed_away"
+    monkeypatch.setattr(coordinator_module, "TCP_WEB_REFRESH", 60)
+    sim_panel.clear_log()
+    await sim.refresh()
+    assert _web_reads(sim_panel) == []
+    assert sim.alarm.alarm_state.value == "armed_away"
+
+
+def test_confirmed_firmware_12_values_are_known_from_the_start():
+    from custom_components.sigma_connect_ha.coordinator import KNOWN_STATE_BYTES
+
+    assert KNOWN_STATE_BYTES == {0x00: "Disarmed", 0x08: "Armed", 0x0A: "Armed Perimeter"}
 
 
 async def test_battery_is_refreshed_from_the_web(sim_panel, sim_tcp_factory, monkeypatch):
@@ -232,7 +242,6 @@ async def test_tcp_login_after_the_web_read_is_retried(sim_panel, sim_tcp_factor
 ])
 async def test_commands_go_over_tcp(sim_panel, sim_tcp_factory, monkeypatch,
                                     method, command, expected, state):
-    monkeypatch.setattr(coordinator_module, "TCP_STATE_CHECK_GAP", 0)
     tcp = sim_tcp_factory(sim_panel)
     sim = await start_integration(sim_panel, tcp=tcp)
     await sim.refresh()
@@ -251,26 +260,19 @@ async def test_commands_go_over_tcp(sim_panel, sim_tcp_factory, monkeypatch,
     assert sim.alarm.alarm_state.value == "disarmed"
 
 
-async def test_commands_never_wait_for_the_web(sim_panel, sim_tcp_factory, monkeypatch):
-    # A new state byte after a command is checked by the next poll, not by the command.
-    monkeypatch.setattr(coordinator_module, "TCP_STATE_CHECK_GAP", 0)
-    tcp = sim_tcp_factory(sim_panel, state_bytes={DISARMED: 0x00, ARMED: 0x03, PERIMETER: 0x04})
+async def test_commands_never_read_the_web(sim_panel, sim_tcp_factory):
+    tcp = sim_tcp_factory(sim_panel, state_bytes={DISARMED: 0x00, ARMED: 0x08, PERIMETER: 0x0A})
     sim = await start_integration(sim_panel, tcp=tcp)
     await sim.refresh()
     sim_panel.clear_log()
 
     await sim.alarm.async_alarm_arm_away()
-    assert _web_reads(sim_panel) == []  # the command itself did not touch the web
+    await sim.settle()
     assert sim.alarm.alarm_state.value == "armed_away"
-
-    await sim.settle()  # the refresh after the command confirms 0x03 on the web
-    assert sim.coordinator._tcp_states[0x03] == "Armed"
-
-
-def test_confirmed_firmware_12_values_are_known_from_the_start():
-    from custom_components.sigma_connect_ha.coordinator import KNOWN_STATE_BYTES
-
-    assert KNOWN_STATE_BYTES == {0x00: "Disarmed", 0x08: "Armed", 0x0A: "Armed Perimeter"}
+    await sim.alarm.async_alarm_disarm()
+    await sim.settle()
+    assert sim.alarm.alarm_state.value == "disarmed"
+    assert _web_reads(sim_panel) == []
 
 
 async def test_already_in_state_sends_nothing(sim_panel, sim_tcp_factory):

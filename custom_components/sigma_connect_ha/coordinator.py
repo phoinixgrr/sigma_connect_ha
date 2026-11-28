@@ -33,7 +33,6 @@ from .const import (
     DEFAULT_TRANSPORT,
     TRANSPORT_TCP,
     TCP_WEB_REFRESH,
-    TCP_STATE_CHECK_GAP,
     TCP_ACTION_TIMEOUT,
 )
 from . import sigma_client
@@ -147,9 +146,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._tcp_blocked = None         # why TCP must not be tried again (rejected PIN)
         self._web = None                 # last web reading, in coordinator format
         self._web_at = float("-inf")
-        self._last_check = float("-inf")
-        # State byte -> status. Seeded with the values confirmed on firmware 12.0; the web
-        # interface re-checks them every minute and confirms any new value.
+        # State byte -> status: the values confirmed on firmware 12.0, plus any value the
+        # one-minute web read shows differently from decode_part_byte.
         self._tcp_states = dict(KNOWN_STATE_BYTES)
         self._tcp_sent = False
         self._tcp_logged = False
@@ -250,16 +248,15 @@ class SigmaCoordinator(DataUpdateCoordinator):
 
     def _fetch_tcp(self):
         status = self._tcp_status()
-        now = time.monotonic()
-        unknown = status.part_byte(1) not in self._tcp_states
-        if now - self._web_at >= TCP_WEB_REFRESH or (
-            unknown and now - self._last_check >= TCP_STATE_CHECK_GAP
-        ):
-            status = self._check_web(status)
+        if time.monotonic() - self._web_at >= TCP_WEB_REFRESH:
+            status = self._refresh_web(status)
         return self._tcp_data(status)
 
-    def _check_web(self, before):
-        """Read the web interface between two TCP reads; learn the state byte if it held."""
+    def _refresh_web(self, before):
+        """The web read every minute, for battery and mains power, between two TCP reads.
+
+        The web page also shows the state, so compare it with the TCP state byte for free.
+        """
         self.tcp.close()
         web = None
         try:
@@ -268,18 +265,17 @@ class SigmaCoordinator(DataUpdateCoordinator):
             if self._web is None:
                 raise
             # Keep the last battery and mains readings; try again in a minute.
-            self._web_at = time.monotonic() - TCP_WEB_REFRESH + 60
+            self._web_at = time.monotonic() - max(TCP_WEB_REFRESH - 60, 0)
             _LOGGER.warning("Sigma web refresh failed, keeping the last readings: %s", err)
         finally:
             self.client.logout()
-            self._last_check = time.monotonic()
         after = self._tcp_status_after_web()
         if web is not None:
             value = after.part_byte(1)
             if value == before.part_byte(1):
                 self._learn(value, web["status"])
             else:
-                _LOGGER.debug("State byte changed during the web check; not learning it")
+                _LOGGER.debug("State byte changed during the web read; not comparing it")
         return after
 
     def _fetch_web_after_tcp(self):
@@ -310,19 +306,22 @@ class SigmaCoordinator(DataUpdateCoordinator):
                               attempt + 1, WEB_AFTER_TCP_ATTEMPTS, err)
 
     def _learn(self, value, status):
-        if status and self._tcp_states.get(value) != status:
-            self._tcp_states[value] = status
-            _LOGGER.info(
-                "Sigma native TCP: state byte 0x%02x is '%s' on the web interface (guess was '%s')",
-                value, status, decode_part_byte(value),
+        """Compare the state on the web page with what the TCP byte decodes to."""
+        if not status:
+            return
+        current = self._tcp_state_value(value)
+        if current != status:
+            _LOGGER.warning(
+                "Sigma native TCP: state byte 0x%02x is '%s' on the web interface, not '%s'; using '%s'",
+                value, status, current, status,
             )
+        self._tcp_states[value] = status
 
     def _tcp_state(self, status):
-        value = status.part_byte(1)
-        if value in self._tcp_states:
-            return self._tcp_states[value]
-        _LOGGER.debug("State byte 0x%02x not confirmed yet; guessing", value)
-        return decode_part_byte(value)
+        return self._tcp_state_value(status.part_byte(1))
+
+    def _tcp_state_value(self, value):
+        return self._tcp_states.get(value) or decode_part_byte(value)
 
     def _tcp_data(self, status):
         """Coordinator data from a TCP status, with names and power from the web interface."""
@@ -406,11 +405,9 @@ class SigmaCoordinator(DataUpdateCoordinator):
             self.hass.loop.call_soon_threadsafe(self.lock.release)
 
     def _tcp_action(self, action):
-        # Commands never wait for the web interface: an unconfirmed state byte is read with
-        # the best guess here and checked on the web by the next poll.
         desired = DESIRED_STATE[action]
         status = self._tcp_status()
-        if self._action_state(status) == desired:
+        if self._tcp_state(status) == desired:
             _LOGGER.info("[ACTION] Alarm already in desired state (%s)", desired)
             self._publish(status)
             return True
@@ -419,7 +416,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         status = self.tcp.command(action)
         deadline = time.monotonic() + TCP_ACTION_TIMEOUT
         while True:
-            if self._action_state(status) == desired:
+            if self._tcp_state(status) == desired:
                 _LOGGER.info("[ACTION SUCCESS] '%s' reached %s over TCP", action, desired)
                 self._publish(status)
                 return True
@@ -431,11 +428,6 @@ class SigmaCoordinator(DataUpdateCoordinator):
                 return False
             time.sleep(0.2)
             status = self._tcp_status()
-
-    def _action_state(self, status):
-        if status.part_byte(1) not in self._tcp_states:
-            self._last_check = float("-inf")  # let the next poll check it on the web
-        return self._tcp_state(status)
 
     def _publish(self, status):
         data = self._tcp_data(status)

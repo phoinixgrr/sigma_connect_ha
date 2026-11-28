@@ -38,7 +38,7 @@
         },
         "data_description": {
           "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "transport": "Battery voltage and mains power are still read from the web interface, once a minute."
+          "transport": "Zone names, battery voltage and mains power are read from the web interface at start-up and then every minute."
         }
       }
     }

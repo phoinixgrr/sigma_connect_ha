@@ -214,10 +214,9 @@ version from the greeting once at start-up, without logging in, and shows it on 
   moment to switch.
 - There is no automatic switch to the web interface. When TCP fails, the poll fails like a failed web poll: the
   last readings are kept for a few polls, then the entities become unavailable, and each poll reconnects.
-- The `PART` byte is never trusted on its own. The first time a value appears, the integration reads the web
-  interface, keeps the state it shows if the byte did not change during the read, and logs
-  `state byte 0x.. is '...' on the web interface`. Until a byte has been checked (at most once a minute while
-  polling), it uses the fork's decoding.
+- The state comes from the `PART` byte alone (see the table above; other values use the fork's decoding).
+  Commands and polls never read the web interface for it. The one-minute web read also shows the state, and if
+  it ever disagrees with the byte, the integration logs a warning and uses the web page's meaning for that byte.
 - Arm, stay and disarm use `arm=1`, `home=1` and `disarm=1`. Each command is sent at most once; the integration
   then reads the state for up to 15 seconds. If the connection drops after sending, it does not send again. An
   `ERROR:` reply, such as open zones, and a command while TCP is down, are shown as errors in Home Assistant.
