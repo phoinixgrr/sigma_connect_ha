@@ -105,7 +105,7 @@ Good to know:
 - It never switches to the web interface on its own. If port 5052 doesn't answer, the last readings are kept for a few checks, then the entities become unavailable, exactly as with the web interface. Each check reconnects.
 - A PIN the panel rejects over TCP is never retried, so the panel can't block it. Fix the PIN under **Configure**.
 - The alarm entity's `transport` attribute shows which connection is in use. To go back, set **Connection** to **Web interface**: the bypass switches, the history sensors and a partition 2 found over TCP are then removed, since the web interface can't provide them. Everything else keeps its entity ID.
-- Tested on **AEOLUS v12.0** with **Ixion v1.3.9** (one partition). Two partitions over TCP are tested against the simulator only; reports from two-partition panels are welcome.
+- Tested on **AEOLUS v12.0** with **Ixion v1.3.9** (one partition), and by [@dimvas243](https://github.com/dimvas243) on **AEOLUS v10.3** with **two partitions and one shared PIN** ([#8](https://github.com/phoinixgrr/sigma_connect_ha/issues/8)). Separate PINs per partition over TCP are tested against the simulator only; reports are welcome.
 
 Native TCP also adds:
 
@@ -114,7 +114,7 @@ Native TCP also adds:
 - **Partition detection.** With one PIN, the integration checks at start-up whether that PIN also reaches partition 2, and adds it if so. A partition the panel lists but doesn't use is ignored.
 - **History.** **Sigma Last Event** and **Sigma Last Action** show the newest record of the panel's log, and their `records` attribute holds the latest 30, for a Markdown card. They're read once a minute, and a few times in the half minute after any arm, disarm or bypass (also from the keypad or the app), because the panel writes its log a moment later. For older records, call the **Sigma Alarm: Get alarm history** action (`sigma_connect_ha.get_history`) from **Developer tools → Actions** or a script: it returns one page of events or actions; use **Starting record** for older pages, or a **Date**.
 
-Bypass and history come from [@dimvas243](https://github.com/dimvas243)'s work on AEOLUS 10.3, and both are confirmed on AEOLUS v12.0. The triggered state is not confirmed on v12.0 yet.
+Bypass and history come from [@dimvas243](https://github.com/dimvas243)'s work on AEOLUS 10.3, and both are confirmed on AEOLUS v10.3 (two partitions) and v12.0. The triggered state is not confirmed yet.
 
 A Markdown card for the history:
 
@@ -154,6 +154,7 @@ Good to know:
 | IP module | Panel | Connection |
 |---|---|---|
 | Ixion v1.3.9 | AEOLUS v12.0 | Web interface and native TCP |
+| Ixion | AEOLUS v10.3, two partitions, one shared PIN | Native TCP, with bypass, history and partition detection |
 | Ixion v1.3.9 | S-PRO 32 | Web interface |
 | Axion v1.4.0 | S-PRO 64 | Web interface |
 | Ixion v1.4.0 | AEOLUS v11.7, two partitions | Web interface |
