@@ -397,7 +397,8 @@ async def test_history_sensors(sim_panel, sim_tcp_factory):
         {"time": "28-11-2026 12:42", "partition": 1, "description": "AΦOΠΛIΣH AΠO KΩΔIKO 1"}]
 
 
-async def test_history_is_read_once_a_minute_and_after_a_command(sim_panel, sim_tcp_factory):
+async def test_history_is_read_once_a_minute_and_after_a_command(sim_panel, sim_tcp_factory, monkeypatch):
+    monkeypatch.setattr(coordinator_module, "HISTORY_FOLLOW_UPS", (0.0,))
     tcp = _history_panel(sim_panel, sim_tcp_factory)
     sim = await start_integration(sim_panel, tcp=tcp)
     await sim.refresh()
@@ -440,3 +441,21 @@ async def test_failed_history_read_keeps_polling(sim_panel, sim_tcp_factory, mon
 async def test_no_history_sensors_over_the_web(sim_panel):
     sim = await start_integration(sim_panel)
     assert not [e for e in sim.sensors if "_history_" in e.unique_id]
+
+
+async def test_history_follow_ups_after_a_keypad_change(sim_panel, sim_tcp_factory, monkeypatch):
+    monkeypatch.setattr(coordinator_module, "HISTORY_FOLLOW_UPS", (0.0,))
+    tcp = _history_panel(sim_panel, sim_tcp_factory)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    await sim.refresh()  # the minute's read is done; the state is known
+
+    sim_panel.set_state("1", ARMED)  # armed at the keypad
+    tcp.history["actions"].insert(0, "2 28-11-2026 18:00 1 4 OΠΛIΣH AΠO KΩΔIKO 2")
+    await sim.refresh()
+    assert sim.entity("Sigma Last Action").native_value == "OΠΛIΣH AΠO KΩΔIKO 2"
+
+
+def test_history_follow_ups_are_spread_over_half_a_minute():
+    assert coordinator_module.HISTORY_FOLLOW_UPS[0] >= 1  # the panel writes its log a moment later
+    assert coordinator_module.HISTORY_FOLLOW_UPS[-1] <= coordinator_module.HISTORY_REFRESH

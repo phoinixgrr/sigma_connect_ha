@@ -59,6 +59,9 @@ WEB_AFTER_TCP_DELAY = 1.0  # seconds the panel needs to switch between TCP and t
 TCP_PIN_SWITCH_DELAY = 1.0  # between TCP sessions with different PINs (assumed like the web)
 HISTORY_REFRESH = 60.0     # seconds between reads of the panel's event and action history
 HISTORY_RETRY = 600.0      # after a failed history read
+# The panel writes its log a moment after a state change: read it again at these
+# seconds after a command, or after the state changed from the keypad or the app.
+HISTORY_FOLLOW_UPS = (2.0, 5.0, 15.0, 30.0)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -164,12 +167,15 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._tcp_sent = False
         self._tcp_logged = False
         self._tcp_partition = None       # the partition whose PIN the TCP session uses
+        self._last_tcp_status = None
         self._stopped = False
         self.last_error = None           # why the last poll failed, for the connection sensor
         self.response_ms = None          # how long the last panel read took
         self.history = {}                # "events"/"actions" -> latest records, newest first
         self._history_at = float("-inf")
         self._history_supported = True
+        self._history_follow_ups = []    # monotonic times of the extra reads after a change
+        self._part_bytes_seen = None     # to notice a change made at the keypad or the app
         if use_tcp:
             self.transport = "tcp"
             self._tcp_pins = {"1": self.client.pin}
@@ -320,6 +326,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         started = time.monotonic()
         status = self._tcp_session(partition)
         self.response_ms = round((time.monotonic() - started) * 1000)
+        self._last_tcp_status = status
         return status
 
     def _tcp_session(self, partition="1"):
@@ -347,6 +354,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         status = self._tcp_status()
         if time.monotonic() - self._web_at >= TCP_WEB_REFRESH:
             status = self._refresh_web(status)
+        self._note_change(status)
         self._maybe_read_history()
         return self._tcp_data(status)
 
@@ -359,20 +367,40 @@ class SigmaCoordinator(DataUpdateCoordinator):
         for partition in (first, "2" if first == "1" else "1"):
             results[partition] = self._tcp_data(self._tcp_status(partition), partition)
             if partition == "1":
+                self._note_change(self._last_tcp_status)
                 self._maybe_read_history()  # while logged in with partition 1's PIN
         data = dict(results["1"])
         data["partition_2"] = results["2"]
         return data
 
+    def _history_soon(self):
+        """Read the history at each HISTORY_FOLLOW_UPS delay from now."""
+        now = time.monotonic()
+        self._history_follow_ups = [now + delay for delay in HISTORY_FOLLOW_UPS]
+
+    def _note_change(self, status):
+        """A change of the state bytes (any source) makes the history worth reading soon."""
+        if status is None:
+            return
+        if self._part_bytes_seen is not None and status.part_bytes != self._part_bytes_seen:
+            self._history_soon()
+        self._part_bytes_seen = status.part_bytes
+
     def _maybe_read_history(self):
-        """The latest page of events and actions, once a minute and after each command.
+        """The latest page of events and actions: once a minute, and a few times after a change.
 
         A failure never fails the poll: a panel without history is not asked again, and
         any other failure waits HISTORY_RETRY.
         """
-        if not self._history_supported or time.monotonic() - self._history_at < HISTORY_REFRESH:
+        if not self._history_supported:
             return
-        self._history_at = time.monotonic()
+        now = time.monotonic()
+        follow_up = bool(self._history_follow_ups) and now >= self._history_follow_ups[0]
+        if follow_up:
+            self._history_follow_ups = [t for t in self._history_follow_ups if t > now]
+        elif now - self._history_at < HISTORY_REFRESH:
+            return
+        self._history_at = now
         try:
             history = {kind: self.tcp.history(1, kind).records for kind in ("events", "actions")}
         except TcpCommandRefused as err:
@@ -564,7 +592,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         try:
             result = operation()
             if action != "history":
-                self._history_at = float("-inf")  # show the command in the history on the next poll
+                self._history_soon()  # show the command in the history as soon as it's logged
             return result
         except TcpCommandRefused as err:
             _LOGGER.error("[ACTION] The panel refused '%s': %s", action, err)
