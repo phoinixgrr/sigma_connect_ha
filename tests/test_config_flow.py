@@ -122,69 +122,48 @@ class TestOptionsFlow:
         assert "data_schema" in result
 
     @pytest.mark.asyncio
-    async def test_options_saves_options(self, options_flow):
-        """Test options flow saves options."""
-        user_input = {
-            CONF_PIN: "9999",
-            "update_interval": 20.0,
-            "retry_total": 3,
-            "retry_backoff_factor": 1.0,
-            "retry_attempts_for_html": 5,
-            "max_total_attempts": 5,
-            "max_action_attempts": 3,
-            "action_base_delay": 3.0,
-            "post_action_extra_delay": 6.0,
-            "max_consecutive_failures": 5,
-            "enable_analytics": False,
-        }
+    async def test_web_interface_asks_only_for_the_http_rate(self, options_flow, mock_config_entry):
+        mock_config_entry.options = {"update_interval": 10.0, "tcp_update_interval": 0.3}
+        result = await options_flow.async_step_init(user_input={
+            CONF_PIN: " 9999 ", "transport": "http", "enable_analytics": False})
+        assert result["type"] == FlowResultType.FORM
+        assert result["step_id"] == "http"
+        assert list(result["data_schema"].schema) == ["update_interval"]
 
-        result = await options_flow.async_step_init(user_input=user_input)
-
+        result = await options_flow.async_step_http(user_input={"update_interval": 20.0})
         assert result["type"] == FlowResultType.CREATE_ENTRY
         assert result["data"]["update_interval"] == 20.0
+        assert result["data"]["tcp_update_interval"] == 0.3  # kept
+        assert result["data"][CONF_PIN] == "9999"
         assert result["data"]["enable_analytics"] is False
 
     @pytest.mark.asyncio
-    async def test_options_accept_intervals_below_one_second(self, options_flow):
-        """Saved settings apply on reload; an interval such as 0.4 s is allowed."""
-        user_input = {
-            CONF_PIN: "",
-            "update_interval": 10.0,
-            "retry_total": 5,
-            "retry_backoff_factor": 0.5,
-            "retry_attempts_for_html": 3,
-            "max_total_attempts": 3,
-            "max_action_attempts": 5,
-            "action_base_delay": 2.0,
-            "post_action_extra_delay": 5.0,
-            "max_consecutive_failures": 3,
-            "enable_analytics": True,
-        }
+    async def test_native_tcp_asks_only_for_the_tcp_rate(self, options_flow, mock_config_entry):
+        mock_config_entry.options = {"update_interval": 10.0}
+        result = await options_flow.async_step_init(user_input={CONF_PIN: "", "transport": "tcp"})
+        assert result["step_id"] == "tcp"
+        assert list(result["data_schema"].schema) == ["tcp_update_interval"]
+        assert result["data_schema"]({})["tcp_update_interval"] == 0.5  # the default
 
-        result = await options_flow.async_step_init(user_input=None)
-        schema = result["data_schema"]
+        result = await options_flow.async_step_tcp(user_input={"tcp_update_interval": 0.1})
+        assert result["data"]["tcp_update_interval"] == 0.1
+        assert result["data"]["update_interval"] == 10.0  # kept
+
+    @pytest.mark.asyncio
+    async def test_http_rate_defaults_to_10_and_accepts_sub_second(self, options_flow, mock_config_entry):
+        mock_config_entry.options = {}
+        await options_flow.async_step_init(user_input={CONF_PIN: "", "transport": "http"})
+        schema = (await options_flow.async_step_http())["data_schema"]
+        assert schema({})["update_interval"] == 10.0
         assert schema({"update_interval": 0.4})["update_interval"] == 0.4
 
     @pytest.mark.asyncio
-    async def test_options_sanitizes_pin(self, options_flow):
-        """Test options flow strips whitespace from PIN."""
-        user_input = {
-            CONF_PIN: "  5678  ",
-            "update_interval": 10.0,
-            "retry_total": 5,
-            "retry_backoff_factor": 0.5,
-            "retry_attempts_for_html": 3,
-            "max_total_attempts": 3,
-            "max_action_attempts": 5,
-            "action_base_delay": 2.0,
-            "post_action_extra_delay": 5.0,
-            "max_consecutive_failures": 3,
-            "enable_analytics": True,
-        }
-
-        result = await options_flow.async_step_init(user_input=user_input)
-
-        assert result["data"][CONF_PIN] == "5678"
+    async def test_two_pin_web_rate_has_a_60_second_floor(self, options_flow, mock_config_entry):
+        mock_config_entry.options = {}
+        await options_flow.async_step_init(user_input={
+            CONF_PIN: "", "partition_2_pin": "5678", "transport": "http"})
+        result = await options_flow.async_step_http(user_input={"update_interval": 5.0})
+        assert result["data"]["update_interval"] == 60.0
 
 
 class TestConfigFlowOptionsHandler:
