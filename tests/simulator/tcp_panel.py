@@ -47,6 +47,7 @@ class FakeTcpPanel:
         self.history: dict[str, list[str]] = {"events": [], "actions": []}  # records, newest first
         self.history_page = 2  # records per page
         self.no_history = False  # answer history commands with an error, like unknown firmware
+        self.deny_logins: str | None = None  # answer every login "ERROR: <text>" (another app connected)
 
         self._active: socket.socket | None = None
         self._server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _Handler, bind_and_activate=True)
@@ -145,6 +146,10 @@ class _Handler(socketserver.StreamRequestHandler):
             fake.received.append("code=****" if line.startswith("code=") else line)
             pin = line[5:] if line.startswith("code=") else None
             with panel._lock:
+                if fake.deny_logins:
+                    fake.rejected_logins += 1
+                    self._write(f"ERROR: {fake.deny_logins}")
+                    return
                 partition = panel.pins.get(pin)
                 if partition is None:
                     fake.rejected_logins += 1

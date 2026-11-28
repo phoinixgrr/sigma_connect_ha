@@ -63,6 +63,11 @@ HISTORY_RETRY = 600.0      # after a failed history read
 # seconds after a command, or after the state changed from the keypad or the app.
 HISTORY_FOLLOW_UPS = (2.0, 5.0, 15.0, 30.0)
 HISTORY_RECORDS = 30       # one arm/disarm with its automatic bypasses can fill a 10-record page
+# Home Assistant schedules the next poll from the start of the current second, so an
+# interval under 1 s can come due at once and a poll that fails instantly would spin.
+PACE_POLLS = True
+TCP_FAILURE_BACKOFF_MAX = 60.0  # seconds between attempts after repeated TCP failures
+_sleep = asyncio.sleep          # patched in tests
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -165,6 +170,9 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self.transport = "http"
         self.tcp = None
         self._tcp_blocked = None         # why TCP must not be tried again (rejected PIN)
+        self._tcp_good_pins = set()      # PINs the panel accepted (web or TCP) since start-up
+        self._denied_warned = False
+        self._last_poll_start = None
         self._web = None                 # last web reading (partition 1), in coordinator format
         self._web2 = None                # partition 2 zone names, from the start-up web read
         self._web_at = float("-inf")
@@ -198,6 +206,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         # Polling must not run while an arm/disarm action is in progress.
         async with self._poll_lock:
+            await self._pace()
             async with self.lock:
                 try:
                     data = await self.hass.async_add_executor_job(self._retry_with_backoff)
@@ -233,6 +242,45 @@ class SigmaCoordinator(DataUpdateCoordinator):
                         f"Sigma fetch failed ({self._consecutive_failures}/{self.max_consecutive_failures}): {err}"
                     )
 
+    async def _pace(self):
+        """Keep sub-second polls at their interval, and back off after TCP failures."""
+        if not PACE_POLLS:
+            return
+        loop = asyncio.get_running_loop()
+        seconds = self.update_interval.total_seconds() if self.update_interval else 0
+        gap = seconds if seconds < 1 else 0
+        if self.tcp is not None and self._consecutive_failures:
+            gap = max(gap, min(2 ** (self._consecutive_failures - 1), TCP_FAILURE_BACKOFF_MAX))
+        if gap and self._last_poll_start is not None:
+            wait = self._last_poll_start + gap - loop.time()
+            if wait > 0:
+                await _sleep(min(wait, gap))
+        self._last_poll_start = loop.time()
+
+    def _must_block(self, err):
+        """A rejected login stops TCP for good only if it is really about the PIN.
+
+        The panel answers "Acces Denied" both to a wrong PIN and to a login while
+        another TCP client (the S-Mobile app, tools/tcp_probe.py) is connected. A PIN
+        the panel has already accepted is therefore retried, with backoff; one it never
+        accepted, or a code the panel reports as blocked, is not.
+        """
+        if isinstance(err, TcpPartitionError):
+            return True
+        reason = str(err).casefold()
+        if "blocked" in reason or "security code" in reason:
+            return True
+        return self.tcp.pin not in self._tcp_good_pins
+
+    def _login_refused(self, err):
+        """Log a refused login once per streak; the caller retries later."""
+        if not self._denied_warned:
+            self._denied_warned = True
+            _LOGGER.warning(
+                "Sigma native TCP: the panel refused the login (%s), although this PIN worked "
+                "before. Another app is probably connected to it (the S-Mobile app, "
+                "tools/tcp_probe.py); retrying with backoff", err)
+
     def _retry_with_backoff(self):
         last = None
         # Over TCP the next poll is the retry: one attempt, no backoff. The web interface
@@ -265,8 +313,10 @@ class SigmaCoordinator(DataUpdateCoordinator):
             # The first read of zone names and power, over the web, before TCP.
             if not two:
                 data = self._fetch_web()
+                self._tcp_good_pins.update(self._tcp_pins.values())  # the web accepted them
                 return self._discover_partitions(data)
             data = self._fetch_partitions()
+            self._tcp_good_pins.update(self._tcp_pins.values())
             self._web = {key: value for key, value in data.items() if key != "partition_2"}
             self._web2 = dict(data["partition_2"])
             self._web_at = time.monotonic()
@@ -274,11 +324,17 @@ class SigmaCoordinator(DataUpdateCoordinator):
         if self._tcp_blocked:
             raise UpdateFailed(f"Sigma: {self._tcp_blocked}")
         try:
-            return self._fetch_tcp()
+            data = self._fetch_tcp()
+            self._denied_warned = False
+            return data
         except (TcpAuthError, TcpPartitionError) as err:
+            self.tcp.close()
+            if not self._must_block(err):
+                self._login_refused(err)
+                raise UpdateFailed(f"Sigma native TCP: the panel refused the login ({err}); "
+                                   "another app is probably connected") from err
             # Never retry a rejected PIN: the panel can block it.
             self._tcp_blocked = f"{err}. Not retrying; check the PIN under Configure"
-            self.tcp.close()
             _LOGGER.error("Sigma native TCP: %s", self._tcp_blocked)
             raise UpdateFailed(f"Sigma: {self._tcp_blocked}") from err
         except (TcpError, OSError) as err:
@@ -306,9 +362,12 @@ class SigmaCoordinator(DataUpdateCoordinator):
                 return data
             names = self.tcp.zone_names(2)
         except (TcpAuthError, TcpPartitionError) as err:
+            self.tcp.close()
+            if not self._must_block(err):
+                self._login_refused(err)
+                return data  # polling retries the login; partition 2 is checked on reload
             # Never retry a rejected PIN: the panel can block it.
             self._tcp_blocked = f"{err}. Not retrying; check the PIN under Configure"
-            self.tcp.close()
             _LOGGER.error("Sigma native TCP: %s", self._tcp_blocked)
             return data
         except (TcpError, OSError) as err:
@@ -617,7 +676,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError(f"The alarm panel refused the command: {err}") from err
         except (TcpError, OSError) as err:
             self.close_tcp()
-            if isinstance(err, (TcpAuthError, TcpPartitionError)):
+            if isinstance(err, (TcpAuthError, TcpPartitionError)) and self._must_block(err):
                 self._tcp_blocked = f"{err}. Not retrying; check the PIN under Configure"
             if self._tcp_sent:
                 # The command may have reached the panel: never send it twice.
