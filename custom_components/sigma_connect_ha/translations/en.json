@@ -39,8 +39,8 @@
         },
         "data_description": {
           "partition_2_pin": "Optional. Leave empty if your panel has one partition.",
-          "update_interval": "Used only with the web interface connection; ignored with native TCP. At least 60 s with a second partition PIN.",
-          "tcp_update_interval": "Used only with the native TCP connection; ignored with the web interface. Zone names, battery and mains power still come from the web interface every minute."
+          "update_interval": "Ignored with native TCP.",
+          "tcp_update_interval": "Ignored with the web interface."
         }
       }
     }
@@ -49,7 +49,7 @@
     "transport": {
       "options": {
         "http": "Web interface (HTTP)",
-        "tcp": "Native TCP, port 5052 (experimental)"
+        "tcp": "Native TCP, port 5052 (experimental) 🚀 (FAST!)"
       }
     }
   }
