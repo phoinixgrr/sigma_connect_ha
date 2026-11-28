@@ -177,10 +177,11 @@ description. Action history uses the same layout with `Actions` in the markers.
 
 ## Control commands
 
-**fork**, not tested here. After `arm=N`, `home=N` or `disarm=N` the panel replies with a status block. The fork
-then sends `partition=N` again and treats the command as done only if the new state matches. If the connection
+After `arm=N`, `home=N` or `disarm=N` the panel replies with a status block. On firmware 12.0, arm, stay and
+disarm from Home Assistant were each confirmed by the following status reads. **live** The fork then
+sends `partition=N` again and treats the command as done only if the new state matches. If the connection
 drops after a command was sent, the outcome is unknown, so the fork reads the state instead of sending the command
-again. Arming with open zones is refused (`ERROR:` with `open zones`).
+again. Arming with open zones is refused (`ERROR:` with `open zones`). **fork**
 
 The cloud app does not allow "stay arm all" while any partition is fully armed, and the integration's two-PIN mode
 refuses armed to stay directly. Both suggest disarming first. **app**
