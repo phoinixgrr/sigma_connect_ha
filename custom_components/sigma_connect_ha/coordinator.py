@@ -66,7 +66,14 @@ HISTORY_RECORDS = 30       # one arm/disarm with its automatic bypasses can fill
 # Home Assistant schedules the next poll from the start of the current second, so an
 # interval under 1 s can come due at once and a poll that fails instantly would spin.
 PACE_POLLS = True
-TCP_FAILURE_BACKOFF_MAX = 60.0  # seconds between attempts after repeated TCP failures
+TCP_FAILURE_BACKOFF_MAX = 60.0  # seconds between login attempts the panel refused
+# The panel sometimes answers "Panel busy", or not at all, for a few seconds: seen
+# several times a week on firmware 12.0, some right after an arm or disarm (probably
+# while it reports the event). Keep the last state through that, and retry often so the
+# integration is back as soon as the panel answers. A login the panel refuses keeps the
+# slow backoff above (another TCP client is connected, and it protects the PIN).
+TCP_RETRY_MAX = 3.0             # seconds between attempts while the panel is busy or silent
+TCP_KEEP_LAST_STATE = 60.0      # seconds of failed TCP reads before entities go unavailable
 _sleep = asyncio.sleep          # patched in tests
 
 _LOGGER = logging.getLogger(__name__)
@@ -93,6 +100,9 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self.entry = entry
         self._last_data = None
         self._consecutive_failures = 0
+        self._failing_since = None    # monotonic time of the first failure in a streak
+        self._streak_logged = False   # a streak is logged once, not on every retry
+        self._tcp_refused = False     # the last TCP failure was a refused login
 
         pin = (
             entry.options.get(CONF_PIN)
@@ -210,8 +220,13 @@ class SigmaCoordinator(DataUpdateCoordinator):
             async with self.lock:
                 try:
                     data = await self.hass.async_add_executor_job(self._retry_with_backoff)
+                    if self._failing_since is not None and self.tcp is not None:
+                        _LOGGER.info("Sigma native TCP: the panel answers again, after %.0f s",
+                                     time.monotonic() - self._failing_since)
                     self._last_data = data
                     self._consecutive_failures = 0
+                    self._failing_since = None
+                    self._streak_logged = False
                     self.last_error = None
                     return data
                 except Exception as err:
@@ -221,6 +236,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
                         raise UpdateFailed("Sigma: unloaded") from err
                     self._consecutive_failures += 1
                     self.last_error = str(err)
+                    if self.tcp is not None and self._web is not None and not self._tcp_blocked:
+                        return self._tcp_failed(err)
                     if (
                         self._last_data is not None
                         and self._consecutive_failures < self.max_consecutive_failures
@@ -250,12 +267,39 @@ class SigmaCoordinator(DataUpdateCoordinator):
         seconds = self.update_interval.total_seconds() if self.update_interval else 0
         gap = seconds if seconds < 1 else 0
         if self.tcp is not None and self._consecutive_failures:
-            gap = max(gap, min(2 ** (self._consecutive_failures - 1), TCP_FAILURE_BACKOFF_MAX))
+            cap = TCP_FAILURE_BACKOFF_MAX if self._tcp_refused else TCP_RETRY_MAX
+            gap = max(gap, min(2 ** (self._consecutive_failures - 1), cap))
         if gap and self._last_poll_start is not None:
             wait = self._last_poll_start + gap - loop.time()
             if wait > 0:
                 await _sleep(min(wait, gap))
         self._last_poll_start = loop.time()
+
+    def _tcp_failed(self, err):
+        """A failed TCP poll: the last state for a while, then unavailable.
+
+        Counted in seconds, not polls: polls are 0.5 s apart, so three failed polls
+        are over before the panel is done with whatever kept it busy.
+        """
+        now = time.monotonic()
+        if self._failing_since is None:
+            self._failing_since = now
+        elapsed = now - self._failing_since
+        if self._last_data is not None and elapsed < TCP_KEEP_LAST_STATE:
+            if not self._streak_logged:
+                self._streak_logged = True
+                _LOGGER.warning(
+                    "Sigma native TCP: no answer from the panel (%s); keeping the last state "
+                    "for up to %.0f s while retrying",
+                    err, TCP_KEEP_LAST_STATE)
+            else:
+                _LOGGER.debug("Sigma native TCP: still no answer after %.0f s: %s", elapsed, err)
+            return self._last_data
+        if self._streak_logged is not None:  # once per streak
+            self._streak_logged = None
+            _LOGGER.error("Sigma native TCP: no answer from the panel for %.0f s, marking "
+                          "unavailable: %s", elapsed, err)
+        raise UpdateFailed(f"Sigma native TCP: no answer for {elapsed:.0f} s: {err}")
 
     def _must_block(self, err):
         """A rejected login stops TCP for good only if it is really about the PIN.
@@ -293,7 +337,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
             except Exception as ex:
                 last = ex
                 # An unloaded instance stopping mid-poll is expected on every reload.
-                (_LOGGER.debug if self._stopped else _LOGGER.warning)("Attempt %d failed: %s", i, ex)
+                quiet = self._stopped or attempts == 1  # over TCP the coordinator logs the streak
+                (_LOGGER.debug if quiet else _LOGGER.warning)("Attempt %d failed: %s", i, ex)
                 if self._tcp_blocked or self._stopped:
                     break  # retrying cannot help, and must not reach the panel
                 if i < attempts:
@@ -326,10 +371,12 @@ class SigmaCoordinator(DataUpdateCoordinator):
         try:
             data = self._fetch_tcp()
             self._denied_warned = False
+            self._tcp_refused = False
             return data
         except (TcpAuthError, TcpPartitionError) as err:
             self.tcp.close()
             if not self._must_block(err):
+                self._tcp_refused = True
                 self._login_refused(err)
                 raise UpdateFailed(f"Sigma native TCP: the panel refused the login ({err}); "
                                    "another app is probably connected") from err
@@ -339,6 +386,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Sigma: {self._tcp_blocked}") from err
         except (TcpError, OSError) as err:
             self.tcp.close()  # the next attempt reconnects
+            self._tcp_refused = False
             raise UpdateFailed(f"Sigma native TCP: {err}") from err
 
     # ------------------------------------------------------------------ native TCP

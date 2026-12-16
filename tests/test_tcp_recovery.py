@@ -4,6 +4,7 @@ On 2026-11-28 tools/tcp_probe.py logged in while Home Assistant polled every 0.1
 The panel answered Home Assistant's reconnect with "Acces Denied", which stopped TCP
 until a reload, and the stopped coordinator then polled thousands of times a second.
 """
+import logging
 import time
 
 import pytest
@@ -107,13 +108,72 @@ async def test_failures_back_off(sim_panel, sim_tcp_factory, monkeypatch, no_bac
             await sim.coordinator._async_update_data()
         except Exception:
             pass
-    assert waits[:4] == [1, 2, 4, 8]  # seconds between attempts after 1, 2, 3, 4 failures
-    for _ in range(10):
+    assert waits[:4] == [1, 2, 3, 3]  # a silent panel is retried every few seconds
+    assert max(waits) == coordinator_module.TCP_RETRY_MAX
+
+
+async def test_refused_logins_keep_the_slow_backoff(sim_panel, sim_tcp_factory, monkeypatch, no_backoff):
+    waits = []
+
+    async def record(seconds):
+        waits.append(round(seconds))
+
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp, options={"tcp_update_interval": 0.1})
+    await sim.refresh()
+    monkeypatch.setattr(coordinator_module, "PACE_POLLS", True)
+    monkeypatch.setattr(coordinator_module, "_sleep", record)
+    tcp.deny_logins = "Acces Denied"  # a refused login could count against the PIN
+    tcp.kick()
+    for _ in range(12):
         try:
             await sim.coordinator._async_update_data()
         except Exception:
             pass
+    assert waits[:5] == [1, 2, 4, 8, 16]
     assert max(waits) == coordinator_module.TCP_FAILURE_BACKOFF_MAX
+
+
+async def test_busy_panel_keeps_the_last_state(sim_panel, sim_tcp_factory, no_backoff, caplog):
+    """The panel answers "Panel busy" for a few seconds, as firmware 12.0 sometimes does."""
+    caplog.set_level(logging.INFO, logger="custom_components.sigma_connect_ha")
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+
+    tcp.deny_logins = "Panel busy"
+    tcp.kick()
+    for _ in range(6):
+        data = await sim.coordinator._async_update_data()  # no UpdateFailed
+        assert data is sim.coordinator._last_data
+    assert "Panel busy" in sim.coordinator.last_error  # the connection sensor shows it
+    assert caplog.text.count("keeping the last state") == 1  # once per streak
+    assert "marking unavailable" not in caplog.text
+
+    tcp.deny_logins = None  # the panel answers again
+    await sim.refresh()
+    assert sim.alarm.available and sim.alarm.alarm_state.value == "disarmed"
+    assert sim.coordinator.last_error is None
+    assert "the panel answers again" in caplog.text
+
+
+async def test_busy_panel_beyond_the_limit_goes_unavailable(
+        sim_panel, sim_tcp_factory, monkeypatch, no_backoff, caplog):
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    monkeypatch.setattr(coordinator_module, "TCP_KEEP_LAST_STATE", 0)
+
+    tcp.deny_logins = "Panel busy"
+    tcp.kick()
+    for _ in range(3):
+        with pytest.raises(UpdateFailed):
+            await sim.coordinator._async_update_data()
+    assert caplog.text.count("marking unavailable") == 1  # logged once, not on every retry
+
+    tcp.deny_logins = None
+    await sim.refresh()
+    assert sim.alarm.available
 
 
 async def test_web_polling_is_not_backed_off(sim_panel, monkeypatch, no_backoff):
