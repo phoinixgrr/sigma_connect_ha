@@ -152,6 +152,36 @@ def parse_zone_names(lines: list[str]) -> dict[int, str]:
     return names
 
 
+def greeting(host: str, port: int = TCP_PORT, timeout: float = 3.0) -> str | None:
+    """The panel's firmware if it speaks the native protocol on ``port``, else None.
+
+    Stops after the greeting ("ID:", the date, "Version <firmware> OK") and hangs up
+    without sending a PIN, so it can neither fail a login nor count against one.
+    """
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            reader = sock.makefile("rb")
+
+            def line() -> str:
+                for _ in range(8):
+                    raw = reader.readline(256)
+                    if not raw:
+                        raise TcpError("closed")
+                    text = raw.decode("utf-8", "replace").strip()
+                    if text:
+                        return text
+                raise TcpError("no greeting")
+
+            if line() != "ID:":
+                return None
+            sock.sendall((date.today().strftime("%d-%m-%Y") + "\n").encode("ascii"))
+            match = re.fullmatch(r"Version\s+(.+?)\s+OK", line())
+            return match[1] if match else None
+    except (OSError, TcpError, UnicodeError):
+        return None
+
+
 class SigmaTcpClient:
     """One persistent, authenticated connection to the panel."""
 

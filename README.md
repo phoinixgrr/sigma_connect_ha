@@ -14,8 +14,8 @@ This custom integration connects **Sigma alarm panels** with the **Ixion** IP mo
 
 It talks to the panel in one of two ways, which you choose in the settings:
 
-- **Web interface (HTTP)**, the default: it reads the panel's web pages, as a browser would.
-- **Native TCP** 🚀, experimental: it uses the panel's TCP port 5052, the protocol of Sigma's S-Mobile app, reverse-engineered by [@dimvas243](https://github.com/dimvas243). Much faster: updates every half second by default, and commands are confirmed by the panel directly.
+- **Native TCP** 🚀, recommended: it uses the panel's TCP port 5052, the protocol of Sigma's S-Mobile app, reverse-engineered by [@dimvas243](https://github.com/dimvas243). Much faster: updates every half second by default, and commands are confirmed by the panel directly. Setup picks it automatically when your panel supports it.
+- **Web interface (HTTP)**: it reads the panel's web pages, as a browser would. Used for panels without native TCP.
 
 ![Alarm System](./images/alarm.jpg "Sigma Alarm Panel")
 
@@ -68,6 +68,8 @@ A security dashboard made only from this integration's entities, with native TCP
    - **Alarm PIN – Partition 1** (the keypad code), if it differs from the password
    - **Alarm PIN – Partition 2**, only for a second partition (see [Two partitions](#two-partitions))
 
+Setup then checks whether your panel supports [native TCP](#native-tcp): it logs in once over TCP with your PIN, reading only. If the panel accepts, the integration uses native TCP; otherwise it uses the web interface. The confirmation says which one, and you can change it later under **Configure**.
+
 The device page shows the panel model, its firmware and the Ixion module version, as reported by the panel:
 
 <img src="./images/device-info.png" alt="Sigma Alarm device info: AEOLUS, firmware 12.0, Ixion 1.3.9" width="450">
@@ -82,18 +84,20 @@ Go to **Settings → Devices & Services → Sigma Alarm → Configure**:
 |---|:---:|---|
 | **Alarm PIN – Partition 1** | — | Keypad code, if it differs from the web password |
 | **Alarm PIN – Partition 2** | — | Keypad code of a second partition. Leave empty for one partition |
-| **Connection** | Web interface | **Web interface (HTTP)** or **Native TCP** (experimental, see [Native TCP](#native-tcp-experimental)) |
+| **Connection** | Chosen at setup | **Native TCP** (see [Native TCP](#native-tcp)) or **Web interface (HTTP)**. New setups use native TCP when the panel supports it |
 | **Refresh rate HTTP** | 10 s | How often the panel is checked over the web interface. At least 60 s with a second partition. Ignored with native TCP |
 | **Refresh rate TCP** | 0.5 s | How often the panel is checked over native TCP. Ignored with the web interface |
 | **Send anonymous usage statistics** | On | See [Anonymous analytics](#anonymous-analytics) |
 
 Changes apply as soon as you press **Submit**: the integration reloads itself, no restart needed.
 
-## Native TCP (experimental)
+## Native TCP
 
 > 🙌 **Kudos to [@dimvas243](https://github.com/dimvas243)** for the breakthrough: they reverse-engineered the native TCP protocol of the Sigma panels, mapped its commands and replies, and built the first working implementation, tested on their own two-partition AEOLUS. Their write-up in [issue #8](https://github.com/phoinixgrr/sigma_connect_ha/issues/8) is what made this connection possible. Thank you!
 
-Set **Connection** to **Native TCP** under **Configure**. The integration then polls the panel over its TCP port 5052 instead of reading its web pages:
+New setups use native TCP automatically when the panel supports it. A setup that already uses the web interface keeps it, and if its panel answers on port 5052, **Settings → Repairs** suggests switching (with a notification the first time): **Submit** switches, or ignore the suggestion to stay on the web interface. You can also set **Connection** to **Native TCP** under **Configure** at any time.
+
+With native TCP, the integration polls the panel over its TCP port 5052 instead of reading its web pages:
 
 - **Fast.** One short request per check, on a connection that stays open. The default refresh rate is 0.5 s.
 - **Direct.** The alarm state comes from the panel as a code, and commands are confirmed by the panel's own reply.
@@ -102,7 +106,9 @@ Set **Connection** to **Native TCP** under **Configure**. The integration then p
 Good to know:
 
 - The web interface is still read once at start-up and then once a minute, for the zone names, battery voltage and mains power, which the TCP protocol doesn't provide.
-- It never switches to the web interface on its own. If port 5052 doesn't answer, the last readings are kept for a few checks, then the entities become unavailable, exactly as with the web interface. Each check reconnects.
+- If the panel doesn't answer for a moment (it sometimes replies "Panel busy" for a few seconds, for example right after an arm or disarm), the last readings are kept for up to 60 seconds while it retries every few seconds; only then do the entities become unavailable. The **Panel connection** sensor turns off during such a gap and counts them in its `gaps_since_start` attribute.
+- It never switches to the web interface on its own.
+- The S-Mobile app works alongside native TCP: using the app doesn't disconnect Home Assistant (confirmed on AEOLUS v12.0 and v10.3).
 - A PIN the panel rejects over TCP is never retried, so the panel can't block it. Fix the PIN under **Configure**.
 - The alarm entity's `transport` attribute shows which connection is in use. To go back, set **Connection** to **Web interface**: the bypass switches, the history sensors and a partition 2 found over TCP are then removed, since the web interface can't provide them. Everything else keeps its entity ID.
 - Tested on **AEOLUS v12.0** with **Ixion v1.3.9** (one partition), and by [@dimvas243](https://github.com/dimvas243) on **AEOLUS v10.3** with **two partitions and one shared PIN** ([#8](https://github.com/phoinixgrr/sigma_connect_ha/issues/8)). Separate PINs per partition over TCP are tested against the simulator only; reports are welcome.
@@ -165,7 +171,7 @@ Your Home Assistant must be able to reach the panel's IP address. Sigma panels c
 
 ## One session at a time
 
-The panel allows one session at a time, across the web interface and the TCP port. While the integration is running, opening the panel's web page in a browser logs the integration out (it logs in again on the next check), and the integration logs your browser out in turn.
+The panel allows one session at a time, across the web interface and the TCP port (the S-Mobile app is not affected). While the integration is running, opening the panel's web page in a browser logs the integration out (it logs in again on the next check), and the integration logs your browser out in turn.
 
 To use the panel's web page for a while, disable the integration in Home Assistant, and enable it again when you're done.
 
@@ -219,7 +225,7 @@ This project was developed as a hobby project during **Greek Easter 2025**, whic
 
 ## Anonymous analytics
 
-The integration can send a one-time anonymous report with basic system and configuration information (no personal data) to help improve it. Turn it off anytime with **Send anonymous usage statistics** in the settings.
+The integration can send a one-time anonymous report at start-up with basic system and configuration information (no personal data) to help improve it: the Home Assistant and integration versions, the settings, the number of zones, the panel model, firmware and module version, whether the panel answers on its native TCP port (checked without a PIN), and with native TCP how often the connection had short gaps. Turn it off anytime with **Send anonymous usage statistics** in the settings.
 
 ## Development & testing
 

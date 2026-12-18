@@ -41,6 +41,7 @@ from .const import (
 from . import sigma_client
 from .partition_client import ActionNotAllowedError, PartitionClient
 from .tcp_client import (
+    TCP_PORT,
     SigmaTcpClient,
     TcpAuthError,
     TcpCommandRefused,
@@ -48,6 +49,7 @@ from .tcp_client import (
     TcpPartitionError,
     TRIGGERED_BIT,
     decode_part_byte,
+    greeting,
 )
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
@@ -90,6 +92,33 @@ def sanitize_host(raw_host: str) -> str:
     host = re.split(r"[/?#]", host, maxsplit=1)[0]
     host = re.sub(r":\d*$", "", host)
     return host.strip()
+
+
+def _record_time(record):
+    """(year, month, day, hour, minute, second) of a history record, or None."""
+    match = re.fullmatch(r"(\d{2})-(\d{2})-(\d{4})", record.get("date") or "")
+    clock = re.fullmatch(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", record.get("time") or "")
+    if not match or not clock:
+        return None
+    day, month, year = (int(x) for x in match.groups())
+    return (year, month, day, int(clock[1]), int(clock[2]), int(clock[3] or 0))
+
+
+def _without_stale_head(records):
+    """Drop the newest record when it is older than the ones after it.
+
+    Right after a change the panel can list a new record before writing it, so for a
+    moment the newest slot still holds an old record (seen on firmware 12.0: an arm from
+    18 days earlier shown as the latest action for 3 s). The next read has the real one.
+    Only when the records after it are newest first, as the panel lists them: a list in
+    another order is left alone.
+    """
+    if len(records) < 3:
+        return records
+    first, second, third = (_record_time(r) for r in records[:3])
+    if None in (first, second, third) or not (first < second and second >= third):
+        return records
+    return records[1:]
 
 
 class SigmaCoordinator(DataUpdateCoordinator):
@@ -201,6 +230,17 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._history_supported = True
         self._history_follow_ups = []    # monotonic times of the extra reads after a change
         self._part_bytes_seen = None     # to notice a change made at the keypad or the app
+        # Does the panel speak native TCP? Checked once at start-up, without a PIN: for the
+        # Repairs suggestion on the web interface, and for the anonymous analytics.
+        self.tcp_address = (base, TCP_PORT)
+        self.tcp_available = None
+        # Gaps over TCP (the panel busy or silent): since start-up, and across restarts
+        # in stats_store when __init__ provides one.
+        self.tcp_gaps = 0
+        self.tcp_gap_seconds = 0.0
+        self.tcp_longest_gap = 0.0
+        self.stats_store = None
+        self.tcp_stats = None
         if use_tcp:
             self.transport = "tcp"
             self._tcp_pins = {"1": self.client.pin}
@@ -221,8 +261,9 @@ class SigmaCoordinator(DataUpdateCoordinator):
                 try:
                     data = await self.hass.async_add_executor_job(self._retry_with_backoff)
                     if self._failing_since is not None and self.tcp is not None:
-                        _LOGGER.info("Sigma native TCP: the panel answers again, after %.0f s",
-                                     time.monotonic() - self._failing_since)
+                        gap = time.monotonic() - self._failing_since
+                        _LOGGER.info("Sigma native TCP: the panel answers again, after %.0f s", gap)
+                        self._record_gap(gap)
                     self._last_data = data
                     self._consecutive_failures = 0
                     self._failing_since = None
@@ -274,6 +315,29 @@ class SigmaCoordinator(DataUpdateCoordinator):
             if wait > 0:
                 await _sleep(min(wait, gap))
         self._last_poll_start = loop.time()
+
+    def _record_gap(self, seconds):
+        """Count a TCP gap; kept across restarts for the analytics when there is a store."""
+        self.tcp_gaps += 1
+        self.tcp_gap_seconds += seconds
+        self.tcp_longest_gap = max(self.tcp_longest_gap, seconds)
+        if self.stats_store is None or self.tcp_stats is None:
+            return
+        stats = self.tcp_stats
+        stats["gaps"] = stats.get("gaps", 0) + 1
+        stats["seconds"] = round(stats.get("seconds", 0) + seconds, 1)
+        stats["longest"] = round(max(stats.get("longest", 0), seconds), 1)
+        self.stats_store.async_delay_save(lambda: self.tcp_stats, 60)
+
+    def _check_tcp_port(self):
+        """Once, before the first web read: does the panel answer on its TCP port?"""
+        firmware = greeting(*self.tcp_address)
+        self.tcp_available = firmware is not None
+        self.client._config["tcp_available"] = self.tcp_available
+        _LOGGER.debug("Sigma: native TCP port %s", "answers (firmware %s)" % firmware
+                      if firmware else "does not answer")
+        if firmware:
+            time.sleep(WEB_AFTER_TCP_DELAY)  # let the panel settle before the web login
 
     def _tcp_failed(self, err):
         """A failed TCP poll: the last state for a while, then unavailable.
@@ -348,6 +412,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
     def _fetch(self):
         if self._stopped:
             raise UpdateFailed("Sigma: unloaded")
+        if self.tcp_available is None:
+            self._check_tcp_port()
         two = len(self.partition_ids) == 2
         if self.tcp is None:
             started = time.monotonic()
@@ -538,7 +604,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
             if not page.has_more or not page.records or len(records) >= HISTORY_RECORDS:
                 break
             start += len(page.records)
-        return records[:HISTORY_RECORDS]
+        return _without_stale_head(records[:HISTORY_RECORDS])
 
     def _refresh_web(self, before):
         """The web read every minute, for battery and mains power, between two TCP reads.

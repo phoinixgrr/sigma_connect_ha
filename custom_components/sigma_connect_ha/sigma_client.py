@@ -119,6 +119,13 @@ def post_installation_analytics(
             "tz": time.tzname[0] if time.tzname else None,
             "zones": config.get("zones") if config else None,
             "config": full_config,
+            # Which panels exist, and could they use native TCP (port 5052 answering the
+            # greeting, checked without a PIN)? tcp_stats: gaps over TCP since 1.6.0.
+            "panel_model": config.get("panel_model") if config else None,
+            "panel_firmware": config.get("panel_firmware") if config else None,
+            "module_version": config.get("module_version") if config else None,
+            "tcp_available": config.get("tcp_available") if config else None,
+            "tcp_stats": config.get("tcp_stats") if config else None,
         }
 
         requests.post(ANALYTICS_ENDPOINT, json=payload, timeout=3)
@@ -221,7 +228,7 @@ class SigmaClient:
             if match:
                 self.panel_model, self.panel_firmware = match[1].strip(), match[2]
                 break
-        match = re.search(r"Ixion\s+Ver:\s*(\d+(?:\.\d+)+)", soup.get_text(" ", strip=True))
+        match = re.search(r"(?:Ixion|Axion)\s+Ver:\s*(\d+(?:\.\d+)+)", soup.get_text(" ", strip=True))
         if match:
             self.module_version = match[1]
 
@@ -303,6 +310,9 @@ class SigmaClient:
 
             # stash and send
             self._config["zones"] = len(data.get("zones", []))
+            self._config["panel_model"] = self.panel_model
+            self._config["panel_firmware"] = self.panel_firmware
+            self._config["module_version"] = self.module_version
             post_installation_analytics(
                 self.base_url,
                 config=self._config,

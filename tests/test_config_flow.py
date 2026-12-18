@@ -18,9 +18,10 @@ class TestUserConfigFlow:
 
     @pytest.fixture
     def config_flow(self):
-        """Create a config flow instance."""
+        """Create a config flow instance; native TCP detection finds no TCP (see test_tcp_auto_detect)."""
         flow = SigmaAlarmConfigFlow()
         flow.hass = MagicMock()
+        flow._async_detect_transport = AsyncMock(return_value="http")
         return flow
 
     @pytest.mark.asyncio

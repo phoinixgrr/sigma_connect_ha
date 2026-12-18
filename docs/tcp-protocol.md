@@ -214,9 +214,11 @@ The status block has no battery voltage or mains power field. The web interface 
 ## How the integration uses it
 
 From version 1.4.0 the integration can use this port when **Connection** is set to
-**Native TCP** (the default is the web interface). This is experimental. Web-only entries never connect to this
-port. In either mode the device shows the panel model and firmware from the web login page, for example
-`AEOLUS  v12.0` and `Ixion Ver: 1.3.9`.
+**Native TCP**. From 1.6.0, setup logs in once over this port with the PIN(s), reading only, and new entries
+use native TCP when the panel accepts. Entries on the web interface connect to this port once at start-up and
+stop after the greeting (`ID:`, the date, `Version <firmware> OK`) without sending a PIN: if it answers,
+Repairs suggests native TCP. In either mode the device shows the panel model and firmware from the web login
+page, for example `AEOLUS  v12.0` and `Ixion Ver: 1.3.9`.
 
 - It logs in with the alarm PIN already configured (or the web password when no PIN is set, as on the web
   interface). A PIN that is not all digits is never sent. A rejected PIN is never retried.

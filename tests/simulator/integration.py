@@ -110,8 +110,10 @@ async def start_integration(
     # The integration always builds http://<host>:5053; point it at the simulator instead.
     coordinator.client.base_url = panel.url
     coordinator.client._config["version"] = "simulated"
-    if tcp is not None and coordinator.tcp is not None:
-        coordinator.tcp.host, coordinator.tcp.port = tcp.address
+    if tcp is not None:
+        coordinator.tcp_address = tcp.address  # the start-up check of the TCP port
+        if coordinator.tcp is not None:
+            coordinator.tcp.host, coordinator.tcp.port = tcp.address
 
     sim = SimulatedIntegration(panel, hass, entry, coordinator)
     sim._tasks = tracked

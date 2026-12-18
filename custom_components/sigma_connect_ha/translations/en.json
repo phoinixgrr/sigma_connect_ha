@@ -22,6 +22,10 @@
     },
     "abort": {
       "already_configured": "This alarm is already configured."
+    },
+    "create_entry": {
+      "tcp": "Connected over **native TCP**: your panel supports it, so the integration talks to it directly on port 5052 (fast, with zone bypass and the alarm history). You can change this under **Configure**.",
+      "http": "Connected over the **web interface**. Your panel did not accept a native TCP login with this PIN, so the integration reads the panel's web pages, as it always has. You can try native TCP later under **Configure**."
     }
   },
   "options": {
@@ -49,7 +53,7 @@
     "transport": {
       "options": {
         "http": "Web interface (HTTP)",
-        "tcp": "Native TCP, port 5052 (experimental) 🚀 (FAST!)"
+        "tcp": "Native TCP, port 5052 🚀 (FAST!)"
       }
     },
     "history_kind": {
@@ -83,6 +87,25 @@
         "date": {
           "name": "Date",
           "description": "Only records from this day. Leave the starting record at 1."
+        }
+      }
+    }
+  },
+  "issues": {
+    "tcp_available": {
+      "title": "Native TCP is available for your Sigma panel",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Switch to native TCP",
+            "description": "{panel} supports native TCP, the protocol of Sigma's S-Mobile app. It makes the integration much faster (a check every 0.5 s instead of every 10 s) and adds zone bypass switches and the alarm history. Entity IDs don't change, and you can switch back under **Configure**.\n\nSelect **Submit** to switch, or ignore this message to stay on the web interface."
+          }
+        },
+        "error": {
+          "tcp_failed": "The panel did not accept a native TCP login with your PIN. You stay on the web interface. If another app is connected to the panel over TCP, try again later."
+        },
+        "abort": {
+          "entry_removed": "This Sigma Alarm entry no longer exists."
         }
       }
     }

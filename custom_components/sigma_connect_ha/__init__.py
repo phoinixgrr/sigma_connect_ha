@@ -6,13 +6,16 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.typing import ConfigType
-from homeassistant.helpers import config_validation as cv 
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import SigmaCoordinator
 from .helpers import stale_unique_ids
 
 _LOGGER = logging.getLogger(__name__)
+STATS_VERSION = 1
 PLATFORMS = ["sensor", "alarm_control_panel", "binary_sensor", "switch"]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -33,6 +36,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator = SigmaCoordinator(hass, entry)
     coordinator.client._config["version"] = version
+    if coordinator.tcp is not None:
+        await _async_load_tcp_stats(hass, entry, coordinator)
     await coordinator.async_config_entry_first_refresh()
 
     # ---- mandatory: register one device so HA shows a card ----
@@ -49,6 +54,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     _remove_stale_entities(hass, entry, coordinator)
 
+    from .repairs import async_update_tcp_suggestion
+
+    await async_update_tcp_suggestion(hass, entry, coordinator)
+
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
         "coordinator": coordinator,
         "config": entry.data,
@@ -59,6 +68,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Apply changed settings right away instead of asking for a restart.
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
+
+
+async def _async_load_tcp_stats(hass: HomeAssistant, entry: ConfigEntry, coordinator) -> None:
+    """Gaps over native TCP across restarts, for the anonymous analytics.
+
+    The analytics get gaps per day since the first start on native TCP, so it shows
+    whether panels other than the ones we tested stay connected.
+    """
+    store = Store(hass, STATS_VERSION, f"{DOMAIN}.{entry.entry_id}.tcp_stats")
+    stats = await store.async_load() or {}
+    now = dt_util.utcnow()
+    since = dt_util.parse_datetime(stats.get("since") or "") or now
+    stats.setdefault("since", since.isoformat())
+    coordinator.stats_store, coordinator.tcp_stats = store, stats
+    days = (now - since).total_seconds() / 86400
+    if days >= 1:
+        coordinator.client._config["tcp_stats"] = {
+            "days": round(days, 1),
+            "gaps": stats.get("gaps", 0),
+            "seconds": stats.get("seconds", 0),
+            "longest": stats.get("longest", 0),
+        }
+    await store.async_save(stats)
 
 
 def _remove_stale_entities(hass: HomeAssistant, entry: ConfigEntry, coordinator) -> None:
@@ -86,6 +118,18 @@ def _remove_stale_entities(hass: HomeAssistant, entry: ConfigEntry, coordinator)
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The integration was deleted: drop its Repairs suggestion and stored statistics."""
+    from homeassistant.components import persistent_notification
+    from homeassistant.helpers import issue_registry as ir
+    from .repairs import issue_id, notices_store, notification_id
+
+    ir.async_delete_issue(hass, DOMAIN, issue_id(entry.entry_id))
+    persistent_notification.async_dismiss(hass, notification_id(entry.entry_id))
+    await Store(hass, STATS_VERSION, f"{DOMAIN}.{entry.entry_id}.tcp_stats").async_remove()
+    await notices_store(hass, entry.entry_id).async_remove()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

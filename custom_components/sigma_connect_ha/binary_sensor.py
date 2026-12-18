@@ -79,10 +79,15 @@ class SigmaConnectionSensor(CoordinatorEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self):
         transport = getattr(self.coordinator, "transport", None)
-        return {
+        attributes = {
             "transport": "native TCP" if transport == "tcp" else "web interface",
             "last_error": getattr(self.coordinator, "last_error", None),
         }
+        if transport == "tcp":
+            # Short gaps (the panel busy or silent) keep the last state; count them here.
+            attributes["gaps_since_start"] = getattr(self.coordinator, "tcp_gaps", 0)
+            attributes["longest_gap_s"] = round(getattr(self.coordinator, "tcp_longest_gap", 0.0))
+        return attributes
 
     @property
     def device_info(self):
