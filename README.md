@@ -19,6 +19,30 @@ It talks to the panel in one of two ways, which you choose in the settings:
 
 ![Alarm System](./images/alarm.jpg "Sigma Alarm Panel")
 
+## Tested with
+
+| IP module | Panel | Connection |
+|---|---|---|
+| Ixion v1.3.7 | not reported | Native TCP |
+| Ixion v1.3.9 | AEOLUS v12.0 | Web interface and native TCP |
+| Ixion v1.3.9 | S-PRO 32 v5.6, v11.2 | Native TCP |
+| Ixion v1.3.9 | S-PRO 32 v11.5 | Web interface (the TCP port answers) |
+| Ixion v1.3.9 | S-PRO 80 v11.4 | Native TCP |
+| Ixion v1.4.0 | AEOLUS v11.7, v12.0 | Native TCP |
+| Ixion v1.4.0 | AEOLUS v11.7, two partitions | Web interface |
+| Ixion v1.4.0 | AEOLUS 16 v12.0 | Native TCP |
+| Ixion v1.4.0 | S-PRO 32 v8.4, v11.4, v11.5, v11.8 | Native TCP |
+| Ixion v1.4.0 | S-PRO 32 v9.7 | Web interface (the TCP port didn't answer on that install) |
+| Ixion | AEOLUS v10.3, two partitions, one shared PIN | Native TCP, with bypass, history and partition detection |
+| Axion v1.4.0 | S-PRO 64 | Web interface |
+| Ixion/Axion v3.3.0 | S-PRO 32 v11.4, S-PRO 64 v11.4 | Native TCP |
+
+Most native TCP rows come from anonymous usage reports of version 1.6.0 (December 2026): those installs run on native TCP. Port 5052 is served by the IP module, the same port the S-Mobile app uses, so it must also be reachable from Home Assistant.
+
+⚠️ No guarantees for other models or firmware versions. If yours works (or doesn't), please open an issue.
+
+Your Home Assistant must be able to reach the panel's IP address. Sigma panels connect to the network through an add-on module: [https://sigmasec.gr/ixion-ip](https://sigmasec.gr/ixion-ip)
+
 ## Features
 
 - **Alarm status**: Disarmed, Armed (away) or Perimeter (stay), and Triggered over native TCP
@@ -111,7 +135,7 @@ Good to know:
 - The S-Mobile app works alongside native TCP: using the app doesn't disconnect Home Assistant (confirmed on AEOLUS v12.0 and v10.3).
 - A PIN the panel rejects over TCP is never retried, so the panel can't block it. Fix the PIN under **Configure**.
 - The alarm entity's `transport` attribute shows which connection is in use. To go back, set **Connection** to **Web interface**: the bypass switches, the history sensors and a partition 2 found over TCP are then removed, since the web interface can't provide them. Everything else keeps its entity ID.
-- Runs on AEOLUS and S-PRO 32 panels with Ixion v1.3.7, v1.3.9 and v1.4.0; see [Compatibility](#compatibility). Tested in depth on **AEOLUS v12.0** with **Ixion v1.3.9** (one partition), and by [@dimvas243](https://github.com/dimvas243) on **AEOLUS v10.3** with **two partitions and one shared PIN** ([#8](https://github.com/phoinixgrr/sigma_connect_ha/issues/8)). Separate PINs per partition over TCP are tested against the simulator only; reports are welcome.
+- Runs on AEOLUS and S-PRO 32 panels with Ixion v1.3.7, v1.3.9 and v1.4.0; see [Tested with](#tested-with). Tested in depth on **AEOLUS v12.0** with **Ixion v1.3.9** (one partition), and by [@dimvas243](https://github.com/dimvas243) on **AEOLUS v10.3** with **two partitions and one shared PIN** ([#8](https://github.com/phoinixgrr/sigma_connect_ha/issues/8)). Separate PINs per partition over TCP are tested against the simulator only; reports are welcome.
 
 Native TCP also adds:
 
@@ -154,30 +178,6 @@ Good to know:
 - Commands queue, so one automation can arm or disarm both partitions at once.
 - A fully armed partition can't switch straight to perimeter mode. Disarm it first.
 - Over the web interface, zone sensors can show as unavailable for a few seconds right after a command, until the next full read.
-
-## Compatibility
-
-| IP module | Panel | Connection |
-|---|---|---|
-| Ixion v1.3.7 | not reported | Native TCP |
-| Ixion v1.3.9 | AEOLUS v12.0 | Web interface and native TCP |
-| Ixion v1.3.9 | S-PRO 32 v5.6, v11.2 | Native TCP |
-| Ixion v1.3.9 | S-PRO 32 v11.5 | Web interface (the TCP port answers) |
-| Ixion v1.3.9 | S-PRO 80 v11.4 | Native TCP |
-| Ixion v1.4.0 | AEOLUS v11.7, v12.0 | Native TCP |
-| Ixion v1.4.0 | AEOLUS v11.7, two partitions | Web interface |
-| Ixion v1.4.0 | AEOLUS 16 v12.0 | Native TCP |
-| Ixion v1.4.0 | S-PRO 32 v8.4, v11.4, v11.5, v11.8 | Native TCP |
-| Ixion v1.4.0 | S-PRO 32 v9.7 | Web interface (the TCP port didn't answer on that install) |
-| Ixion | AEOLUS v10.3, two partitions, one shared PIN | Native TCP, with bypass, history and partition detection |
-| Axion v1.4.0 | S-PRO 64 | Web interface |
-| Ixion/Axion v3.3.0 | S-PRO 32 v11.4, S-PRO 64 v11.4 | Native TCP |
-
-Most native TCP rows come from anonymous usage reports of version 1.6.0 (December 2026): those installs run on native TCP. Port 5052 is served by the IP module, the same port the S-Mobile app uses, so it must also be reachable from Home Assistant.
-
-⚠️ No guarantees for other models or firmware versions. If yours works (or doesn't), please open an issue.
-
-Your Home Assistant must be able to reach the panel's IP address. Sigma panels connect to the network through an add-on module: [https://sigmasec.gr/ixion-ip](https://sigmasec.gr/ixion-ip)
 
 ## One session at a time
 
