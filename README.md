@@ -235,7 +235,7 @@ This project was developed as a hobby project during **Greek Easter 2025**, whic
 
 ## Anonymous analytics
 
-The integration can send a one-time anonymous report at start-up with basic system and configuration information (no personal data) to help improve it: the Home Assistant and integration versions, the settings, the number of zones, the panel model, firmware and module version, whether the panel answers on its native TCP port (checked without a PIN) and if not, why, and with native TCP how often the connection had short gaps and what caused them. Turn it off anytime with **Send anonymous usage statistics** in the settings.
+To help improve it, the integration can send an anonymous report at start-up, and once a day over native TCP. It never contains your username, password, PINs or zone names, and nothing about the alarm's state. It contains: a random-looking ID for the installation, the Home Assistant, Python and integration versions, the operating system, language and time zone, the panel's address as you entered it (normally a local one, such as `192.168.1.10`), the integration's settings, the number of zones, the panel model, firmware and module version, whether the panel answers on its native TCP port (checked without a PIN) and if not, why, and with native TCP how often the connection had short gaps and what caused them. Turn it off anytime with **Send anonymous usage statistics** in the settings.
 
 ## Development & testing
 

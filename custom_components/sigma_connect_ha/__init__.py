@@ -1,10 +1,12 @@
 """Bootstrap for the Sigma Alarm integration."""
+from datetime import timedelta
 import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.storage import Store
@@ -16,6 +18,7 @@ from .helpers import stale_unique_ids
 
 _LOGGER = logging.getLogger(__name__)
 STATS_VERSION = 1
+REPORT_INTERVAL = timedelta(days=1)  # anonymous report over native TCP, after the start-up one
 PLATFORMS = ["sensor", "alarm_control_panel", "binary_sensor", "switch"]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -67,6 +70,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # Apply changed settings right away instead of asking for a restart.
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    _async_schedule_reports(hass, entry, coordinator)
     return True
 
 
@@ -86,7 +90,15 @@ async def _async_load_tcp_stats(hass: HomeAssistant, entry: ConfigEntry, coordin
     since = dt_util.parse_datetime(stats.get("since") or "") or now
     stats.setdefault("since", since.isoformat())
     coordinator.stats_store, coordinator.tcp_stats = store, stats
-    days = (now - since).total_seconds() / 86400
+    _update_reported_stats(coordinator)
+    await store.async_save(stats)
+
+
+def _update_reported_stats(coordinator) -> None:
+    """The gap figures for the next anonymous report; none in the first day."""
+    stats = coordinator.tcp_stats
+    since = dt_util.parse_datetime(stats["since"])
+    days = (dt_util.utcnow() - since).total_seconds() / 86400
     if days >= 1:
         coordinator.client._config["tcp_stats"] = {
             "days": round(days, 1),
@@ -96,7 +108,23 @@ async def _async_load_tcp_stats(hass: HomeAssistant, entry: ConfigEntry, coordin
             "after_web": stats.get("after_web", 0),
             "causes": dict(stats.get("causes", {})),
         }
-    await store.async_save(stats)
+
+
+def _async_schedule_reports(hass: HomeAssistant, entry: ConfigEntry, coordinator) -> None:
+    """Over native TCP, repeat the anonymous report once a day, for the gap figures.
+
+    Home Assistant can run for weeks without a restart. Same content and same setting as
+    the report at start-up; nothing is read from the panel for it.
+    """
+    client = coordinator.client
+    if coordinator.tcp is None or not client.analytics_enabled:
+        return
+
+    async def report(_now) -> None:
+        _update_reported_stats(coordinator)
+        await hass.async_add_executor_job(client.send_report)
+
+    entry.async_on_unload(async_track_time_interval(hass, report, REPORT_INTERVAL))
 
 
 def _remove_stale_entities(hass: HomeAssistant, entry: ConfigEntry, coordinator) -> None:

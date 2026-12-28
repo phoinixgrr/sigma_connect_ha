@@ -390,6 +390,56 @@ async def test_stats_from_another_web_read_interval_start_over(web_refresh, gaps
         assert sent is None  # a day from now
 
 
+# ---------------------------------------------------------------- daily report
+
+def _schedule(coordinator):
+    import custom_components.sigma_connect_ha as integration
+
+    entry = MagicMock()
+    hass = executor_hass()
+    with patch.object(integration, "async_track_time_interval", return_value="unsubscribe") as track:
+        integration._async_schedule_reports(hass, entry, coordinator)
+    return entry, track
+
+
+async def test_native_tcp_reports_its_gaps_once_a_day(sim_panel, sim_tcp_factory):
+    from datetime import timedelta
+
+    sim = await start_integration(sim_panel, tcp=sim_tcp_factory(sim_panel))
+    assert len(sim_panel.analytics) == 1  # at start-up
+    entry, track = _schedule(sim.coordinator)
+    assert track.call_args.args[2] == timedelta(days=1)
+    entry.async_on_unload.assert_called_once_with("unsubscribe")  # stops on unload
+
+    sim.coordinator.tcp_stats = {"since": "2020-01-01T00:00:00+00:00", "gaps": 7, "causes": {"busy": 7}}
+    sim_panel.clear_log()
+    await track.call_args.args[1](None)
+    assert len(sim_panel.analytics) == 2
+    first, daily = sim_panel.analytics
+    assert (daily["tcp_stats"]["gaps"], daily["tcp_stats"]["causes"]) == (7, {"busy": 7})
+    same = lambda report: {k: v for k, v in report.items() if k not in ("time", "tcp_stats")}
+    assert same(daily) == same(first)  # nothing else is new
+    assert _panel_requests(sim_panel) == []
+
+
+def _panel_requests(panel):
+    return [request for request in panel.requests if request[1] != "analytics"]
+
+
+async def test_no_daily_report_when_analytics_are_off(sim_panel, sim_tcp_factory):
+    sim = await start_integration(
+        sim_panel, tcp=sim_tcp_factory(sim_panel), options={"transport": "tcp", "enable_analytics": False})
+    _, track = _schedule(sim.coordinator)
+    track.assert_not_called()
+    assert sim_panel.analytics == []
+
+
+async def test_no_daily_report_on_the_web_interface(sim_panel):
+    sim = await start_integration(sim_panel)
+    _, track = _schedule(sim.coordinator)
+    track.assert_not_called()
+
+
 # ---------------------------------------------------------------- history
 
 def _record(day, clock, text):

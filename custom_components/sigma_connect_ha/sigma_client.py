@@ -315,15 +315,23 @@ class SigmaClient:
             self._config["panel_model"] = self.panel_model
             self._config["panel_firmware"] = self.panel_firmware
             self._config["module_version"] = self.module_version
-            post_installation_analytics(
-                self.base_url,
-                config=self._config,
-                version=self._config.get("version", "unknown"),
-            )
+            self.send_report()
             self._analytics_sent = True
 
         return data
         
+    @property
+    def analytics_enabled(self) -> bool:
+        return self._send_analytics
+
+    def send_report(self) -> None:
+        """Send the anonymous report. Never raises: a failed one is skipped."""
+        post_installation_analytics(
+            self.base_url,
+            config=self._config,
+            version=self._config.get("version", "unknown"),
+        )
+
     def _extract_zones_url(self, soup: BeautifulSoup) -> str:
         link = soup.find("a", string=re.compile("ζωνών", re.I))
         return link["href"] if link and link.get("href") else "zones.html"
