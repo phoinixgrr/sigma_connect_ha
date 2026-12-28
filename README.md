@@ -163,13 +163,15 @@ Good to know:
 | Ixion v1.3.9 | AEOLUS v12.0 | Web interface and native TCP |
 | Ixion v1.3.9 | S-PRO 32 v5.6, v11.2 | Native TCP |
 | Ixion v1.3.9 | S-PRO 32 v11.5 | Web interface (the TCP port answers) |
+| Ixion v1.3.9 | S-PRO 80 v11.4 | Native TCP |
 | Ixion v1.4.0 | AEOLUS v11.7, v12.0 | Native TCP |
 | Ixion v1.4.0 | AEOLUS v11.7, two partitions | Web interface |
 | Ixion v1.4.0 | AEOLUS 16 v12.0 | Native TCP |
-| Ixion v1.4.0 | S-PRO 32 v8.4, v11.5, v11.8 | Native TCP |
+| Ixion v1.4.0 | S-PRO 32 v8.4, v11.4, v11.5, v11.8 | Native TCP |
 | Ixion v1.4.0 | S-PRO 32 v9.7 | Web interface (the TCP port didn't answer on that install) |
 | Ixion | AEOLUS v10.3, two partitions, one shared PIN | Native TCP, with bypass, history and partition detection |
 | Axion v1.4.0 | S-PRO 64 | Web interface |
+| Ixion/Axion v3.3.0 | S-PRO 32 v11.4, S-PRO 64 v11.4 | Native TCP |
 
 Most native TCP rows come from anonymous usage reports of version 1.6.0 (December 2026): those installs run on native TCP. Port 5052 is served by the IP module, the same port the S-Mobile app uses, so it must also be reachable from Home Assistant.
 
