@@ -36,6 +36,7 @@ from .const import (
     CONF_TCP_UPDATE_INTERVAL,
     DEFAULT_TCP_UPDATE_INTERVAL,
     TCP_WEB_REFRESH,
+    TCP_WEB_RETRY,
     TCP_ACTION_TIMEOUT,
 )
 from . import sigma_client
@@ -48,8 +49,9 @@ from .tcp_client import (
     TcpError,
     TcpPartitionError,
     TRIGGERED_BIT,
+    check_port,
     decode_part_byte,
-    greeting,
+    failure_reason,
 )
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
@@ -216,7 +218,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._web2 = None                # partition 2 zone names, from the start-up web read
         self._web_at = float("-inf")
         # State byte -> status: the values confirmed on firmware 12.0, plus any value the
-        # one-minute web read shows differently from decode_part_byte.
+        # periodic web read shows differently from decode_part_byte.
         self._tcp_states = dict(KNOWN_STATE_BYTES)
         self._tcp_sent = False
         self._tcp_logged = False
@@ -234,11 +236,16 @@ class SigmaCoordinator(DataUpdateCoordinator):
         # Repairs suggestion on the web interface, and for the anonymous analytics.
         self.tcp_address = (base, TCP_PORT)
         self.tcp_available = None
+        self.tcp_port_error = None       # why not, see check_port
+        self._greeting_firmware = None
         # Gaps over TCP (the panel busy or silent): since start-up, and across restarts
         # in stats_store when __init__ provides one.
         self.tcp_gaps = 0
         self.tcp_gap_seconds = 0.0
         self.tcp_longest_gap = 0.0
+        self._tcp_failure = None         # failure_reason of the last failed poll
+        self._after_web = False          # no TCP poll has worked since the last web read
+        self._gap_cause = (None, False)  # both of the above, when the current gap began
         self.stats_store = None
         self.tcp_stats = None
         if use_tcp:
@@ -327,15 +334,24 @@ class SigmaCoordinator(DataUpdateCoordinator):
         stats["gaps"] = stats.get("gaps", 0) + 1
         stats["seconds"] = round(stats.get("seconds", 0) + seconds, 1)
         stats["longest"] = round(max(stats.get("longest", 0), seconds), 1)
+        reason, after_web = self._gap_cause
+        if reason:
+            causes = stats.setdefault("causes", {})
+            causes[reason] = causes.get(reason, 0) + 1
+        if after_web:
+            stats["after_web"] = stats.get("after_web", 0) + 1
         self.stats_store.async_delay_save(lambda: self.tcp_stats, 60)
 
     def _check_tcp_port(self):
         """Once, before the first web read: does the panel answer on its TCP port?"""
-        firmware = greeting(*self.tcp_address)
+        firmware, self.tcp_port_error = check_port(*self.tcp_address)
         self.tcp_available = firmware is not None
+        self._greeting_firmware = firmware
         self.client._config["tcp_available"] = self.tcp_available
+        self.client._config["tcp_port_error"] = self.tcp_port_error
+        self.client._config["greeting_firmware"] = firmware
         _LOGGER.debug("Sigma: native TCP port %s", "answers (firmware %s)" % firmware
-                      if firmware else "does not answer")
+                      if firmware else "does not answer (%s)" % self.tcp_port_error)
         if firmware:
             time.sleep(WEB_AFTER_TCP_DELAY)  # let the panel settle before the web login
 
@@ -348,6 +364,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         now = time.monotonic()
         if self._failing_since is None:
             self._failing_since = now
+            self._gap_cause = (self._tcp_failure, self._after_web)
         elapsed = now - self._failing_since
         if self._last_data is not None and elapsed < TCP_KEEP_LAST_STATE:
             if not self._streak_logged:
@@ -436,11 +453,13 @@ class SigmaCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Sigma: {self._tcp_blocked}")
         try:
             data = self._fetch_tcp()
+            self._after_web = False
             self._denied_warned = False
             self._tcp_refused = False
             return data
         except (TcpAuthError, TcpPartitionError) as err:
             self.tcp.close()
+            self._tcp_failure = failure_reason(err)
             if not self._must_block(err):
                 self._tcp_refused = True
                 self._login_refused(err)
@@ -452,6 +471,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Sigma: {self._tcp_blocked}") from err
         except (TcpError, OSError) as err:
             self.tcp.close()  # the next attempt reconnects
+            self._tcp_failure = failure_reason(err)
             self._tcp_refused = False
             raise UpdateFailed(f"Sigma native TCP: {err}") from err
 
@@ -607,7 +627,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         return _without_stale_head(records[:HISTORY_RECORDS])
 
     def _refresh_web(self, before):
-        """The web read every minute, for battery and mains power, between two TCP reads.
+        """The web read every TCP_WEB_REFRESH seconds, for battery and mains power, between two TCP reads.
 
         The web page also shows the state, so compare it with the TCP state byte for free.
         """
@@ -625,6 +645,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
     def _web_read_between_tcp(self):
         """Close TCP, read the web interface once (partition 1), and leave it for TCP again."""
         self.tcp.close()
+        self._after_web = True
         time.sleep(WEB_AFTER_TCP_DELAY)  # the panel needs a moment to switch sessions
         web = None
         try:
@@ -635,7 +656,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
                 web = self._read_web_once()
         except Exception as err:
             # Keep the last battery and mains readings; try again in a minute.
-            self._web_at = time.monotonic() - max(TCP_WEB_REFRESH - 60, 0)
+            self._web_at = time.monotonic() - max(TCP_WEB_REFRESH - TCP_WEB_RETRY, 0)
             _LOGGER.warning("Sigma web read failed, keeping the last readings: %s", err)
         time.sleep(WEB_AFTER_TCP_DELAY)
         return web
@@ -720,10 +741,10 @@ class SigmaCoordinator(DataUpdateCoordinator):
 
     @property
     def firmware(self):
-        """Panel firmware: from the TCP greeting, or the web login page."""
+        """Panel firmware: from the TCP login, the web login page, or the port check."""
         if self.tcp is not None and self.tcp.firmware:
             return self.tcp.firmware
-        return self.client.panel_firmware
+        return self.client.panel_firmware or self._greeting_firmware
 
     def close_tcp(self):
         if self.tcp is not None:

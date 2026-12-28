@@ -34,5 +34,8 @@ TRANSPORT_TCP = "tcp"
 DEFAULT_TRANSPORT = TRANSPORT_HTTP
 CONF_TCP_UPDATE_INTERVAL = "tcp_update_interval"
 DEFAULT_TCP_UPDATE_INTERVAL = 0.5   # seconds between polls over native TCP
-TCP_WEB_REFRESH = 60.0              # zone names, battery and mains power: start-up, then every minute
+# Zone names, battery and mains power: start-up, then every 5 minutes. Each web read closes
+# the TCP session, and on some panels the TCP login after it fails (a gap), so not more often.
+TCP_WEB_REFRESH = 300.0
+TCP_WEB_RETRY = 60.0                # after a failed web read
 TCP_ACTION_TIMEOUT = 15.0           # how long to wait for the panel to confirm a command

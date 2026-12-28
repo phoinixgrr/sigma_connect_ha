@@ -129,7 +129,7 @@ With native TCP, the integration polls the panel over its TCP port 5052 instead 
 
 Good to know:
 
-- The web interface is still read once at start-up and then once a minute, for the zone names, battery voltage and mains power, which the TCP protocol doesn't provide.
+- The web interface is still read once at start-up and then every 5 minutes, for the zone names, battery voltage and mains power, which the TCP protocol doesn't provide.
 - If the panel doesn't answer for a moment (it sometimes replies "Panel busy" for a few seconds, for example right after an arm or disarm), the last readings are kept for up to 60 seconds while it retries every few seconds; only then do the entities become unavailable. The **Panel connection** sensor turns off during such a gap and counts them in its `gaps_since_start` attribute.
 - It never switches to the web interface on its own.
 - The S-Mobile app works alongside native TCP: using the app doesn't disconnect Home Assistant (confirmed on AEOLUS v12.0 and v10.3).
@@ -235,7 +235,7 @@ This project was developed as a hobby project during **Greek Easter 2025**, whic
 
 ## Anonymous analytics
 
-The integration can send a one-time anonymous report at start-up with basic system and configuration information (no personal data) to help improve it: the Home Assistant and integration versions, the settings, the number of zones, the panel model, firmware and module version, whether the panel answers on its native TCP port (checked without a PIN), and with native TCP how often the connection had short gaps. Turn it off anytime with **Send anonymous usage statistics** in the settings.
+The integration can send a one-time anonymous report at start-up with basic system and configuration information (no personal data) to help improve it: the Home Assistant and integration versions, the settings, the number of zones, the panel model, firmware and module version, whether the panel answers on its native TCP port (checked without a PIN) and if not, why, and with native TCP how often the connection had short gaps and what caused them. Turn it off anytime with **Send anonymous usage statistics** in the settings.
 
 ## Development & testing
 

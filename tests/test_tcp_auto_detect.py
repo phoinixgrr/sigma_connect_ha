@@ -2,7 +2,8 @@
 for setups on the web interface, the analytics fields, gap counting and the history fix."""
 import asyncio
 import socket
-from unittest.mock import MagicMock, patch
+import threading
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.data_entry_flow import FlowResultType
@@ -44,12 +45,65 @@ def executor_hass():
 
 def test_greeting_reads_the_firmware_without_a_pin(sim_panel, sim_tcp_factory):
     tcp = sim_tcp_factory(sim_panel)
-    assert tcp_client.greeting(*tcp.address) == "12.0"
+    assert tcp_client.check_port(*tcp.address) == ("12.0", None)
     assert tcp.logins == 0 and tcp.rejected_logins == 0  # no PIN was sent
 
 
-def test_greeting_from_a_closed_port_is_none():
-    assert tcp_client.greeting(*closed_port()) is None
+def test_a_closed_port_is_refused():
+    assert tcp_client.check_port(*closed_port()) == (None, "refused")
+
+
+def test_a_port_that_never_connects_is_a_timeout():
+    with patch.object(tcp_client.socket, "create_connection", side_effect=TimeoutError("timed out")):
+        assert tcp_client.check_port("192.0.2.1") == (None, "timeout")
+
+
+@pytest.mark.parametrize("reply, reason", [
+    (None, "silent"),
+    (b"", "closed"),
+    (b"HTTP/1.1 400 Bad Request\r\n", "greeting"),
+    (b"ERROR: Panel busy\r\n", "busy"),
+    (b"ID:\r\nHELLO\r\n", "greeting"),
+])
+def test_why_the_port_check_failed(reply, reason):
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        held = []
+
+        def serve():
+            conn, _ = server.accept()
+            held.append(conn)
+            if reply is not None:
+                conn.sendall(reply)
+                conn.shutdown(socket.SHUT_WR)
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        try:
+            assert tcp_client.check_port(*server.getsockname(), timeout=0.3) == (None, reason)
+        finally:
+            thread.join()
+            for conn in held:
+                conn.close()
+
+
+def _wrapped(cause):
+    err = tcp_client.TcpError(str(cause))
+    err.__cause__ = cause
+    return err
+
+
+@pytest.mark.parametrize("err, reason", [
+    (tcp_client.TcpError("Panel busy"), "busy"),
+    (tcp_client.TcpAuthError("Panel rejected the PIN (Acces Denied)"), "denied"),
+    (_wrapped(TimeoutError("timed out")), "timeout"),
+    (_wrapped(ConnectionRefusedError()), "refused"),
+    (_wrapped(ConnectionResetError()), "closed"),
+    (tcp_client.TcpError("The panel closed the connection"), "closed"),
+    (_wrapped(OSError(113, "No route to host")), "unreachable"),
+    (tcp_client.TcpError("Incomplete status block"), "protocol"),
+])
+def test_failure_reasons(err, reason):
+    assert tcp_client.failure_reason(err) == reason
 
 
 # ---------------------------------------------------------------- setup
@@ -126,6 +180,17 @@ async def test_web_setup_without_tcp(sim_panel):
     sim = await start_integration(sim_panel)
     assert sim.coordinator.tcp_available is False
     assert sim_panel.analytics[-1]["tcp_available"] is False
+    assert sim_panel.analytics[-1]["tcp_port_error"] == "refused"
+
+
+async def test_firmware_comes_from_the_greeting_when_the_login_page_has_none(
+        sim_panel, sim_tcp_factory, monkeypatch):
+    from custom_components.sigma_connect_ha.sigma_client import SigmaClient
+
+    monkeypatch.setattr(SigmaClient, "_read_panel_info", lambda self, soup: None)
+    sim = await start_integration(sim_panel, tcp=sim_tcp_factory(sim_panel), options={"transport": "http"})
+    assert sim_panel.analytics[-1]["panel_firmware"] == "12.0"
+    assert sim.coordinator.firmware == "12.0"
 
 
 async def test_tcp_setup_reports_its_stats(sim_panel, sim_tcp_factory):
@@ -272,9 +337,57 @@ async def test_a_gap_is_counted_and_stored(sim_panel, sim_tcp_factory, no_backof
 
     assert sim.coordinator.tcp_gaps == 1
     assert sim.coordinator.tcp_stats["gaps"] == 1
+    assert sim.coordinator.tcp_stats["causes"] == {"busy": 1}
+    assert "after_web" not in sim.coordinator.tcp_stats
     store.async_delay_save.assert_called_once()
     connection = next(e for e in sim.binary_sensors if e.unique_id.endswith("connection"))
     assert connection.extra_state_attributes["gaps_since_start"] == 1
+
+
+async def test_a_gap_right_after_the_web_read_is_counted_as_such(
+        sim_panel, sim_tcp_factory, no_backoff, monkeypatch):
+    from custom_components.sigma_connect_ha import coordinator as coordinator_module
+
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    sim.coordinator.stats_store, sim.coordinator.tcp_stats = MagicMock(), {}
+    real = sim.coordinator._read_web_once
+
+    def web_then_busy():
+        tcp.deny_logins = "Panel busy"
+        return real()
+
+    monkeypatch.setattr(sim.coordinator, "_read_web_once", web_then_busy)
+    monkeypatch.setattr(coordinator_module, "TCP_WEB_REFRESH", 0)
+    await sim.coordinator._async_update_data()
+    monkeypatch.setattr(coordinator_module, "TCP_WEB_REFRESH", 300)
+    tcp.deny_logins = None
+    await sim.refresh()
+
+    assert sim.coordinator.tcp_stats["after_web"] == 1
+    assert sim.coordinator.tcp_stats["causes"] == {"busy": 1}
+    assert sim.coordinator._after_web is False
+
+
+@pytest.mark.parametrize("web_refresh, gaps", [(None, 0), (60.0, 0), (300.0, 40)])
+async def test_stats_from_another_web_read_interval_start_over(web_refresh, gaps):
+    import custom_components.sigma_connect_ha as integration
+
+    stored = {"since": "2026-12-01T00:00:00+00:00", "gaps": 40, "causes": {"busy": 40}, "after_web": 30}
+    if web_refresh is not None:
+        stored["web_refresh"] = web_refresh
+    store = MagicMock(async_load=AsyncMock(return_value=stored), async_save=AsyncMock())
+    coordinator = MagicMock()
+    coordinator.client._config = {}
+    with patch.object(integration, "Store", return_value=store):
+        await integration._async_load_tcp_stats(MagicMock(), MagicMock(entry_id="abc"), coordinator)
+    assert coordinator.tcp_stats.get("gaps", 0) == gaps
+    sent = coordinator.client._config.get("tcp_stats")
+    if gaps:
+        assert (sent["gaps"], sent["after_web"], sent["causes"]) == (40, 30, {"busy": 40})
+    else:
+        assert sent is None  # a day from now
 
 
 # ---------------------------------------------------------------- history

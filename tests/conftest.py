@@ -237,12 +237,12 @@ def _tcp_port_check_stays_local(monkeypatch):
     """The start-up check of the TCP port reaches only local simulators, never the network."""
     from custom_components.sigma_connect_ha import coordinator, tcp_client
 
-    real = tcp_client.greeting
+    real = tcp_client.check_port
 
     def local_only(host, port=tcp_client.TCP_PORT, timeout=3.0):
-        return real(host, port, timeout) if host in ("127.0.0.1", "localhost") else None
+        return real(host, port, timeout) if host in ("127.0.0.1", "localhost") else (None, "refused")
 
-    monkeypatch.setattr(coordinator, "greeting", local_only)
+    monkeypatch.setattr(coordinator, "check_port", local_only)
 
 
 class _NoSleepTime:

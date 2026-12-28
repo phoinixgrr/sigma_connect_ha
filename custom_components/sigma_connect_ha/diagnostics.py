@@ -35,6 +35,7 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict:
             "tcp_connected": tcp.connected if tcp is not None else None,
             "tcp_blocked": coordinator._tcp_blocked,
             "tcp_available": coordinator.tcp_available,
+            "tcp_port_error": coordinator.tcp_port_error,
             "tcp_gaps_since_start": coordinator.tcp_gaps,
             "tcp_gap_seconds_since_start": round(coordinator.tcp_gap_seconds, 1),
             "tcp_longest_gap_s": round(coordinator.tcp_longest_gap, 1),

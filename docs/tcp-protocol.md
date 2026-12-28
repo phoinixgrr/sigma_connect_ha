@@ -224,14 +224,14 @@ page, for example `AEOLUS  v12.0` and `Ixion Ver: 1.3.9`.
   interface). A PIN that is not all digits is never sent. A rejected PIN is never retried.
 - The first poll after start-up is over the web interface, for the zone names, battery voltage and mains power.
   After that, polls use `partition=1` over TCP at the TCP refresh rate, one attempt each: the next
-  poll is the retry. Once a minute the integration closes TCP, waits a second (the panel needs it to switch
+  poll is the retry. Every 5 minutes the integration closes TCP, waits a second (the panel needs it to switch
   sessions), logs in to the web interface once, reads the zones page (again, up to three times, if it comes back
   incomplete), logs out, waits a second and logs in over TCP again.
 - There is no automatic switch to the web interface. When TCP fails, the poll fails like a failed web poll: the
   last readings are kept for a few polls, then the entities become unavailable, and each poll reconnects. A
   connection the panel closed (for example when someone opens the web interface) is reopened within the poll.
 - The state comes from the `PART` byte alone (see the table above; other values use the fork's decoding).
-  Commands and polls never read the web interface for it. The one-minute web read also shows the state, and if
+  Commands and polls never read the web interface for it. The periodic web read also shows the state, and if
   it ever disagrees with the byte, the integration logs a warning and uses the web page's meaning for that byte.
 - Arm, stay and disarm use `arm=1`, `home=1` and `disarm=1`. Each command is sent at most once; the integration
   then reads the state for up to 15 seconds. If the connection drops after sending, it does not send again. An

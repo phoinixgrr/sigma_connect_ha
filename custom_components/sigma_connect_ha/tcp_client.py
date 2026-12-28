@@ -152,14 +152,36 @@ def parse_zone_names(lines: list[str]) -> dict[int, str]:
     return names
 
 
-def greeting(host: str, port: int = TCP_PORT, timeout: float = 3.0) -> str | None:
-    """The panel's firmware if it speaks the native protocol on ``port``, else None.
+def failure_reason(err: BaseException) -> str:
+    """One word for why the panel did not answer, for the anonymous analytics."""
+    if isinstance(err, TcpAuthError):
+        return "denied"
+    if "busy" in str(err).casefold():
+        return "busy"
+    cause = err if isinstance(err, OSError) else err.__cause__
+    if isinstance(cause, TimeoutError):
+        return "timeout"
+    if isinstance(cause, ConnectionRefusedError):
+        return "refused"
+    if isinstance(cause, ConnectionError) or "closed the connection" in str(err):
+        return "closed"
+    if isinstance(cause, OSError):
+        return "unreachable"
+    return "protocol"
+
+
+def check_port(host: str, port: int = TCP_PORT, timeout: float = 3.0) -> tuple[str | None, str | None]:
+    """Does the panel speak the native protocol on ``port``? (firmware, None) or (None, reason).
 
     Stops after the greeting ("ID:", the date, "Version <firmware> OK") and hangs up
     without sending a PIN, so it can neither fail a login nor count against one.
+    The reason is failure_reason's, plus "silent" (connected, but the panel said nothing;
+    "timeout" is no connection at all, as behind a firewall) and "greeting" (an unknown reply).
     """
+    connected = False
     try:
         with socket.create_connection((host, port), timeout=timeout) as sock:
+            connected = True
             sock.settimeout(timeout)
             reader = sock.makefile("rb")
 
@@ -167,19 +189,22 @@ def greeting(host: str, port: int = TCP_PORT, timeout: float = 3.0) -> str | Non
                 for _ in range(8):
                     raw = reader.readline(256)
                     if not raw:
-                        raise TcpError("closed")
+                        raise TcpError("The panel closed the connection")
                     text = raw.decode("utf-8", "replace").strip()
+                    if "busy" in text.casefold():
+                        raise TcpError("Panel busy")
                     if text:
                         return text
-                raise TcpError("no greeting")
+                return ""
 
             if line() != "ID:":
-                return None
+                return None, "greeting"
             sock.sendall((date.today().strftime("%d-%m-%Y") + "\n").encode("ascii"))
             match = re.fullmatch(r"Version\s+(.+?)\s+OK", line())
-            return match[1] if match else None
-    except (OSError, TcpError, UnicodeError):
-        return None
+            return (match[1], None) if match else (None, "greeting")
+    except (OSError, TcpError, UnicodeError) as err:
+        reason = failure_reason(err)
+        return None, "silent" if connected and reason == "timeout" else reason
 
 
 class SigmaTcpClient:

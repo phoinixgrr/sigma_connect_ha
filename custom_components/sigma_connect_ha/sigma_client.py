@@ -120,11 +120,13 @@ def post_installation_analytics(
             "zones": config.get("zones") if config else None,
             "config": full_config,
             # Which panels exist, and could they use native TCP (port 5052 answering the
-            # greeting, checked without a PIN)? tcp_stats: gaps over TCP since 1.6.0.
+            # greeting, checked without a PIN)? tcp_port_error: why not.
+            # tcp_stats: gaps over TCP, and what caused them.
             "panel_model": config.get("panel_model") if config else None,
-            "panel_firmware": config.get("panel_firmware") if config else None,
+            "panel_firmware": (config.get("panel_firmware") or config.get("greeting_firmware")) if config else None,
             "module_version": config.get("module_version") if config else None,
             "tcp_available": config.get("tcp_available") if config else None,
+            "tcp_port_error": config.get("tcp_port_error") if config else None,
             "tcp_stats": config.get("tcp_stats") if config else None,
         }
 
