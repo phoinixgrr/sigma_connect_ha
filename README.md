@@ -130,7 +130,7 @@ With native TCP, the integration polls the panel over its TCP port 5052 instead 
 Good to know:
 
 - The web interface is still read once at start-up and then every 5 minutes, for the zone names, battery voltage and mains power, which the TCP protocol doesn't provide.
-- If the panel doesn't answer for a moment (it sometimes replies "Panel busy" for a few seconds, for example right after an arm or disarm), the last readings are kept for up to 60 seconds while it retries every few seconds; only then do the entities become unavailable. The **Panel connection** sensor turns off during such a gap and counts them in its `gaps_since_start` attribute.
+- If the panel doesn't answer for a moment (it sometimes replies "Panel busy" for a few seconds, for example right after an arm or disarm), the last readings are kept for up to 60 seconds while it retries, every few seconds or every 15 seconds while the panel keeps saying it's busy; only then do the entities become unavailable. The **Panel connection** sensor turns off during such a gap and counts them in its `gaps_since_start` attribute.
 - It never switches to the web interface on its own.
 - The S-Mobile app works alongside native TCP: using the app doesn't disconnect Home Assistant (confirmed on AEOLUS v12.0 and v10.3).
 - A PIN the panel rejects over TCP is never retried, so the panel can't block it. Fix the PIN under **Configure**.

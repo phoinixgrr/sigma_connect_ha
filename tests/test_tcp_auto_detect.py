@@ -338,6 +338,7 @@ async def test_a_gap_is_counted_and_stored(sim_panel, sim_tcp_factory, no_backof
     assert sim.coordinator.tcp_gaps == 1
     assert sim.coordinator.tcp_stats["gaps"] == 1
     assert sim.coordinator.tcp_stats["causes"] == {"busy": 1}
+    assert sim.coordinator.tcp_stats["first"] == {"closed status": 1}  # the session ended before that
     assert "after_web" not in sim.coordinator.tcp_stats
     store.async_delay_save.assert_called_once()
     connection = next(e for e in sim.binary_sensors if e.unique_id.endswith("connection"))
@@ -367,16 +368,20 @@ async def test_a_gap_right_after_the_web_read_is_counted_as_such(
 
     assert sim.coordinator.tcp_stats["after_web"] == 1
     assert sim.coordinator.tcp_stats["causes"] == {"busy": 1}
+    assert sim.coordinator.tcp_stats["first"] == {"busy login": 1}  # we closed the session ourselves
     assert sim.coordinator._after_web is False
 
 
-@pytest.mark.parametrize("web_refresh, gaps", [(None, 0), (60.0, 0), (300.0, 40)])
-async def test_stats_from_another_web_read_interval_start_over(web_refresh, gaps):
+@pytest.mark.parametrize("web_refresh, rules, gaps", [
+    (None, None, 0), (60.0, None, 0), (300.0, None, 0), (60.0, 2, 0), (300.0, 2, 40)])
+async def test_stats_counted_in_another_way_start_over(web_refresh, rules, gaps):
     import custom_components.sigma_connect_ha as integration
 
     stored = {"since": "2026-12-01T00:00:00+00:00", "gaps": 40, "causes": {"busy": 40}, "after_web": 30}
     if web_refresh is not None:
         stored["web_refresh"] = web_refresh
+    if rules is not None:
+        stored["rules"] = rules
     store = MagicMock(async_load=AsyncMock(return_value=stored), async_save=AsyncMock())
     coordinator = MagicMock()
     coordinator.client._config = {}
@@ -388,6 +393,54 @@ async def test_stats_from_another_web_read_interval_start_over(web_refresh, gaps
         assert (sent["gaps"], sent["after_web"], sent["causes"]) == (40, 30, {"busy": 40})
     else:
         assert sent is None  # a day from now
+
+
+async def test_a_failed_history_read_is_what_started_the_gap(
+        sim_panel, sim_tcp_factory, no_backoff, monkeypatch):
+    from custom_components.sigma_connect_ha import coordinator as coordinator_module
+
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    sim.coordinator.stats_store, sim.coordinator.tcp_stats = MagicMock(), {}
+    real = sim.coordinator.tcp.history
+
+    def history(*args):
+        tcp.deny_logins = "Panel busy"
+        tcp.kick()
+        return real(*args)
+
+    monkeypatch.setattr(sim.coordinator.tcp, "history", history)
+    sim.coordinator._history_at = float("-inf")
+    await sim.coordinator._async_update_data()  # the state was read: not a failed poll
+    assert sim.coordinator._failing_since is None
+    await sim.coordinator._async_update_data()
+    tcp.deny_logins = None
+    await sim.refresh()
+    assert sim.coordinator.tcp_stats["first"] == {"closed history": 1}
+    assert sim.coordinator.tcp_stats["causes"] == {"busy": 1}
+    assert sim.coordinator.tcp.drop is None
+
+
+async def test_a_gap_counts_from_the_start_of_the_failed_poll(
+        sim_panel, sim_tcp_factory, no_backoff, monkeypatch):
+    import time
+
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp)
+    await sim.refresh()
+    real = sim.coordinator.tcp.status
+
+    def times_out(partition=1):
+        time.sleep(0.3)
+        raise tcp_client.TcpError("timed out") from TimeoutError()
+
+    monkeypatch.setattr(sim.coordinator.tcp, "status", times_out)
+    await sim.coordinator._async_update_data()
+    monkeypatch.setattr(sim.coordinator.tcp, "status", real)
+    await sim.refresh()
+    assert sim.coordinator.tcp_gaps == 1
+    assert sim.coordinator.tcp_longest_gap >= 0.3
 
 
 # ---------------------------------------------------------------- daily report

@@ -12,7 +12,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, TCP_WEB_REFRESH
+from .const import DOMAIN, TCP_STATS_RULES, TCP_WEB_REFRESH
 from .coordinator import SigmaCoordinator
 from .helpers import stale_unique_ids
 
@@ -77,15 +77,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def _async_load_tcp_stats(hass: HomeAssistant, entry: ConfigEntry, coordinator) -> None:
     """Gaps over native TCP across restarts, for the anonymous analytics.
 
-    The analytics get gaps per day since the first start on native TCP (or on 1.6.1), so it shows
+    The analytics get gaps per day since the first start on native TCP (or on 1.6.3), so it shows
     whether panels other than the ones we tested stay connected.
     """
     store = Store(hass, STATS_VERSION, f"{DOMAIN}.{entry.entry_id}.tcp_stats")
     stats = await store.async_load() or {}
-    if stats.get("web_refresh") != TCP_WEB_REFRESH:
-        # Counted with another web read interval (before 1.6.1): start over, so that the
-        # gaps per day show what the interval changes.
-        stats = {"web_refresh": TCP_WEB_REFRESH}
+    rules = {"web_refresh": TCP_WEB_REFRESH, "rules": TCP_STATS_RULES}
+    if any(stats.get(key) != value for key, value in rules.items()):
+        # Counted with another web read interval (before 1.6.1), or other reconnect waits and
+        # gap lengths (before 1.6.3): start over, so the figures show what the change did.
+        stats = dict(rules)
     now = dt_util.utcnow()
     since = dt_util.parse_datetime(stats.get("since") or "") or now
     stats.setdefault("since", since.isoformat())
@@ -106,7 +107,8 @@ def _update_reported_stats(coordinator) -> None:
             "seconds": stats.get("seconds", 0),
             "longest": stats.get("longest", 0),
             "after_web": stats.get("after_web", 0),
-            "causes": dict(stats.get("causes", {})),
+            "causes": dict(stats.get("causes", {})),  # why the panel did not answer again at once
+            "first": dict(stats.get("first", {})),    # what ended the session, and during what
         }
 
 

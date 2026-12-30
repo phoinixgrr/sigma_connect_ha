@@ -307,6 +307,7 @@ def sim_tcp_factory(monkeypatch):
     monkeypatch.setattr(coordinator, "WEB_AFTER_TCP_DELAY", 0)
     monkeypatch.setattr(coordinator, "PACE_POLLS", False)  # tests that need it switch it on
     monkeypatch.setattr(coordinator, "TCP_PIN_SWITCH_DELAY", 0)
+    monkeypatch.setattr("custom_components.sigma_connect_ha.tcp_client.RECONNECT_DELAY", 0)
 
     started = []
 

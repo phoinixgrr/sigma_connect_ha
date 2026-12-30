@@ -77,6 +77,7 @@ TCP_FAILURE_BACKOFF_MAX = 60.0  # seconds between login attempts the panel refus
 # integration is back as soon as the panel answers. A login the panel refuses keeps the
 # slow backoff above (another TCP client is connected, and it protects the PIN).
 TCP_RETRY_MAX = 3.0             # seconds between attempts while the panel is busy or silent
+TCP_BUSY_WAIT = 15.0            # once it has said "busy" twice in a row: retrying sooner may keep it busy
 TCP_KEEP_LAST_STATE = 60.0      # seconds of failed TCP reads before entities go unavailable
 _sleep = asyncio.sleep          # patched in tests
 
@@ -246,6 +247,10 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._tcp_failure = None         # failure_reason of the last failed poll
         self._after_web = False          # no TCP poll has worked since the last web read
         self._gap_cause = (None, False)  # both of the above, when the current gap began
+        self._gap_first = None           # what ended the working session: "timeout status"
+        self._gap_started = None         # monotonic start of the first poll that failed
+        self._poll_started = None
+        self._busy_polls = 0             # failed polls in a row the panel answered "busy"
         self.stats_store = None
         self.tcp_stats = None
         if use_tcp:
@@ -265,15 +270,18 @@ class SigmaCoordinator(DataUpdateCoordinator):
         async with self._poll_lock:
             await self._pace()
             async with self.lock:
+                self._poll_started = time.monotonic()
                 try:
                     data = await self.hass.async_add_executor_job(self._retry_with_backoff)
                     if self._failing_since is not None and self.tcp is not None:
-                        gap = time.monotonic() - self._failing_since
+                        # From the start of the first failed poll: a timeout alone takes 5 s.
+                        gap = time.monotonic() - (self._gap_started or self._failing_since)
                         _LOGGER.info("Sigma native TCP: the panel answers again, after %.0f s", gap)
                         self._record_gap(gap)
                     self._last_data = data
                     self._consecutive_failures = 0
-                    self._failing_since = None
+                    self._failing_since = self._gap_started = None
+                    self._busy_polls = 0
                     self._streak_logged = False
                     self.last_error = None
                     return data
@@ -317,6 +325,9 @@ class SigmaCoordinator(DataUpdateCoordinator):
         if self.tcp is not None and self._consecutive_failures:
             cap = TCP_FAILURE_BACKOFF_MAX if self._tcp_refused else TCP_RETRY_MAX
             gap = max(gap, min(2 ** (self._consecutive_failures - 1), cap))
+            if self._busy_polls > 1:
+                # The first retry stays quick: the panel is often busy for a moment only.
+                gap = max(gap, TCP_BUSY_WAIT)
         if gap and self._last_poll_start is not None:
             wait = self._last_poll_start + gap - loop.time()
             if wait > 0:
@@ -338,6 +349,9 @@ class SigmaCoordinator(DataUpdateCoordinator):
         if reason:
             causes = stats.setdefault("causes", {})
             causes[reason] = causes.get(reason, 0) + 1
+        if self._gap_first:
+            first = stats.setdefault("first", {})
+            first[self._gap_first] = first.get(self._gap_first, 0) + 1
         if after_web:
             stats["after_web"] = stats.get("after_web", 0) + 1
         self.stats_store.async_delay_save(lambda: self.tcp_stats, 60)
@@ -364,7 +378,12 @@ class SigmaCoordinator(DataUpdateCoordinator):
         now = time.monotonic()
         if self._failing_since is None:
             self._failing_since = now
+            self._gap_started = self._poll_started
             self._gap_cause = (self._tcp_failure, self._after_web)
+            # A session that was working ended; without one, the login itself failed.
+            drop = self.tcp.drop or (self._tcp_failure, "login")
+            self._gap_first = f"{drop[0]} {drop[1]}" if drop[0] else None
+        self._busy_polls = self._busy_polls + 1 if self._tcp_failure == "busy" else 0
         elapsed = now - self._failing_since
         if self._last_data is not None and elapsed < TCP_KEEP_LAST_STATE:
             if not self._streak_logged:
@@ -525,6 +544,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
     def _tcp_status(self, partition="1"):
         started = time.monotonic()
         status = self._tcp_session(partition)
+        self.tcp.drop = None  # the session works (again)
         self.response_ms = round((time.monotonic() - started) * 1000)
         self._last_tcp_status = status
         return status

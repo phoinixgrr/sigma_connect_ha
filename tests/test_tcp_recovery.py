@@ -11,6 +11,7 @@ import pytest
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.sigma_connect_ha import coordinator as coordinator_module
+from custom_components.sigma_connect_ha import tcp_client
 from tests.simulator.integration import start_integration
 
 
@@ -110,6 +111,64 @@ async def test_failures_back_off(sim_panel, sim_tcp_factory, monkeypatch, no_bac
             pass
     assert waits[:4] == [1, 2, 3, 3]  # a silent panel is retried every few seconds
     assert max(waits) == coordinator_module.TCP_RETRY_MAX
+
+
+async def test_a_busy_panel_is_left_alone_after_one_quick_retry(
+        sim_panel, sim_tcp_factory, monkeypatch, no_backoff):
+    waits = []
+
+    async def record(seconds):
+        waits.append(round(seconds))
+
+    tcp = sim_tcp_factory(sim_panel)
+    sim = await start_integration(sim_panel, tcp=tcp, options={"tcp_update_interval": 0.1})
+    await sim.refresh()
+    monkeypatch.setattr(coordinator_module, "PACE_POLLS", True)
+    monkeypatch.setattr(coordinator_module, "_sleep", record)
+    tcp.deny_logins = "Panel busy"
+    tcp.kick()
+    for _ in range(5):
+        await sim.coordinator._async_update_data()
+    assert waits[:4] == [1, 15, 15, 15]  # often busy for a moment only, so one quick retry
+
+    tcp.deny_logins = None
+    await sim.refresh()
+    waits.clear()
+    await sim.refresh()
+    assert max(waits, default=0) == 0  # back to the normal interval
+
+
+async def test_reconnecting_waits_a_moment_after_a_failure(sim_panel, sim_tcp_factory, monkeypatch):
+    waits = []
+    tcp = sim_tcp_factory(sim_panel)
+    client = tcp_client.SigmaTcpClient(tcp.address[0], "1234", tcp.address[1])
+    monkeypatch.setattr(tcp_client, "RECONNECT_DELAY", 1.0)
+    monkeypatch.setattr(tcp_client.time, "sleep", waits.append)
+    client.status(1)
+    client.close()  # closed by us, as for the web read: no wait
+    client.status(1)
+    assert waits == []
+    tcp.kick()
+    client.status(1)  # reopened within the same call
+    assert len(waits) == 1 and 0.8 < waits[0] <= 1.0
+    assert client.drop == ("closed", "status")
+    client.close()
+
+
+async def test_a_busy_answer_on_a_live_session_is_not_followed_by_a_login(
+        sim_panel, sim_tcp_factory, monkeypatch):
+    tcp = sim_tcp_factory(sim_panel)
+    client = tcp_client.SigmaTcpClient(tcp.address[0], "1234", tcp.address[1])
+    client.status(1)
+    logins = tcp.logins
+
+    def busy(partition):
+        raise tcp_client.TcpError("Panel busy")
+
+    monkeypatch.setattr(client, "_select", busy)
+    with pytest.raises(tcp_client.TcpError, match="busy"):
+        client.status(1)
+    assert tcp.logins == logins and client.drop == ("busy", "status")
 
 
 async def test_refused_logins_keep_the_slow_backoff(sim_panel, sim_tcp_factory, monkeypatch, no_backoff):

@@ -9,12 +9,14 @@ from datetime import date
 import logging
 import re
 import socket
+import time
 
 _LOGGER = logging.getLogger(__name__)
 
 TCP_PORT = 5052
 CONNECT_TIMEOUT = 5.0
 READ_TIMEOUT = 5.0
+RECONNECT_DELAY = 1.0  # after a failure: the panel needs a moment to end the old session
 MAX_LINES = 512
 
 
@@ -220,7 +222,11 @@ class SigmaTcpClient:
         self._sock: socket.socket | None = None
         self._buffer = b""
         self._stopped = False
+        self._failed_at = float("-inf")
         self.firmware: str | None = None
+        # Why a session that was working ended, and what we were asking for: ("timeout",
+        # "status"). The reconnect can fail for another reason. The coordinator clears it.
+        self.drop: tuple[str, str] | None = None
 
     @staticmethod
     def pin_usable(pin: str | None) -> bool:
@@ -323,9 +329,11 @@ class SigmaTcpClient:
             raise
         except TcpError:
             self.close()
+            self._failed_at = time.monotonic()
             raise
         except (OSError, UnicodeError) as err:
             self.close()
+            self._failed_at = time.monotonic()
             raise TcpError(str(err) or type(err).__name__) from err
 
     # ------------------------------------------------------------------ session
@@ -333,6 +341,9 @@ class SigmaTcpClient:
     def connect(self) -> TcpStatus:
         """Open the connection and log in; returns the login status block."""
         self.close()
+        wait = self._failed_at + RECONNECT_DELAY - time.monotonic()
+        if wait > 0 and not self._stopped:
+            time.sleep(wait)
         if self._stopped:
             raise TcpError("Stopped")
 
@@ -359,7 +370,7 @@ class SigmaTcpClient:
         self._send(f"partition={partition}")
         return self._status_block()
 
-    def _reading(self, read):
+    def _reading(self, read, request="status"):
         """Run a read-only exchange, reconnecting once if a reused connection died."""
         reused = self._sock is not None
         if not reused:
@@ -368,9 +379,12 @@ class SigmaTcpClient:
             return self._run(read)
         except (TcpAuthError, TcpPartitionError, TcpCommandRefused):
             raise
-        except TcpError:
+        except TcpError as err:
             if not reused:
                 raise
+            self.drop = (failure_reason(err), request)
+            if self.drop[0] == "busy":
+                raise  # it just said so: the coordinator waits before the next attempt
             # An old connection was closed (someone opened the web interface): reconnect once.
             self.connect()
             return self._run(read)
@@ -424,7 +438,7 @@ class SigmaTcpClient:
                 (f"#{prefix}Start#", f"#{prefix}Continue#"), (f"#{prefix}End#", f"#{prefix}More#")
             ))
 
-        return self._reading(read)
+        return self._reading(read, "history")
 
     def command(self, action: str, partition: int = 1) -> TcpStatus:
         """Send arm, stay or disarm once. The caller verifies the result."""
@@ -442,4 +456,10 @@ class SigmaTcpClient:
             self._send(line)
             return self._status_block()
 
-        return self._run(send)
+        try:
+            return self._run(send)
+        except TcpCommandRefused:
+            raise
+        except TcpError as err:
+            self.drop = (failure_reason(err), "command")
+            raise

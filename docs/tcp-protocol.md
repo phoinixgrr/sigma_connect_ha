@@ -229,7 +229,9 @@ page, for example `AEOLUS  v12.0` and `Ixion Ver: 1.3.9`.
   incomplete), logs out, waits a second and logs in over TCP again.
 - There is no automatic switch to the web interface. When TCP fails, the poll fails like a failed web poll: the
   last readings are kept for a few polls, then the entities become unavailable, and each poll reconnects. A
-  connection the panel closed (for example when someone opens the web interface) is reopened within the poll.
+  connection the panel closed (for example when someone opens the web interface) is reopened within the poll,
+  after a second. When the panel answers `busy`, the next attempt is quick, and after a second `busy` in a row
+  they are 15 seconds apart.
 - The state comes from the `PART` byte alone (see the table above; other values use the fork's decoding).
   Commands and polls never read the web interface for it. The periodic web read also shows the state, and if
   it ever disagrees with the byte, the integration logs a warning and uses the web page's meaning for that byte.
