@@ -122,12 +122,15 @@ def post_installation_analytics(
             # Which panels exist, and could they use native TCP (port 5052 answering the
             # greeting, checked without a PIN)? tcp_port_error: why not.
             # tcp_stats: gaps over TCP, and what caused them.
+            # partitions, and how many different PINs they use (the number only).
             "panel_model": config.get("panel_model") if config else None,
             "panel_firmware": (config.get("panel_firmware") or config.get("greeting_firmware")) if config else None,
             "module_version": config.get("module_version") if config else None,
             "tcp_available": config.get("tcp_available") if config else None,
             "tcp_port_error": config.get("tcp_port_error") if config else None,
             "tcp_stats": config.get("tcp_stats") if config else None,
+            "partitions": config.get("partitions") if config else None,
+            "partition_pins": config.get("partition_pins") if config else None,
         }
 
         requests.post(ANALYTICS_ENDPOINT, json=payload, timeout=3)

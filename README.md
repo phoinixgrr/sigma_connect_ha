@@ -135,7 +135,7 @@ Good to know:
 - The S-Mobile app works alongside native TCP: using the app doesn't disconnect Home Assistant (confirmed on AEOLUS v12.0 and v10.3).
 - A PIN the panel rejects over TCP is never retried, so the panel can't block it. Fix the PIN under **Configure**.
 - The alarm entity's `transport` attribute shows which connection is in use. To go back, set **Connection** to **Web interface**: the bypass switches, the history sensors and a partition 2 found over TCP are then removed, since the web interface can't provide them. Everything else keeps its entity ID.
-- Runs on AEOLUS and S-PRO 32 panels with Ixion v1.3.7, v1.3.9 and v1.4.0; see [Tested with](#tested-with). Tested in depth on **AEOLUS v12.0** with **Ixion v1.3.9** (one partition), and by [@dimvas243](https://github.com/dimvas243) on **AEOLUS v10.3** with **two partitions and one shared PIN** ([#8](https://github.com/phoinixgrr/sigma_connect_ha/issues/8)). Separate PINs per partition over TCP are tested against the simulator only; reports are welcome.
+- Runs on AEOLUS and S-PRO 32 panels with Ixion v1.3.7, v1.3.9 and v1.4.0; see [Tested with](#tested-with). Tested in depth on **AEOLUS v12.0** with **Ixion v1.3.9** (one partition), and by [@dimvas243](https://github.com/dimvas243) on **AEOLUS v10.3** with **two partitions and one shared PIN** ([#8](https://github.com/phoinixgrr/sigma_connect_ha/issues/8)). Separate PINs per partition over TCP are tested against the simulator only; reports are welcome. With separate PINs, arming, disarming and alarms show on both partitions right away, and zones within about 10 seconds.
 
 Native TCP also adds:
 
@@ -235,7 +235,7 @@ This project was developed as a hobby project during **Greek Easter 2025**, whic
 
 ## Anonymous analytics
 
-To help improve it, the integration can send an anonymous report at start-up, and once a day over native TCP. It never contains your username, password, PINs or zone names, and nothing about the alarm's state. It contains: a random-looking ID for the installation, the Home Assistant, Python and integration versions, the operating system, language and time zone, the panel's address as you entered it (normally a local one, such as `192.168.1.10`), the integration's settings, the number of zones, the panel model, firmware and module version, whether the panel answers on its native TCP port (checked without a PIN) and if not, why, and with native TCP how often the connection had short gaps and what caused them. Turn it off anytime with **Send anonymous usage statistics** in the settings.
+To help improve it, the integration can send an anonymous report at start-up, and once a day over native TCP. It never contains your username, password, PINs or zone names, and nothing about the alarm's state. It contains: a random-looking ID for the installation, the Home Assistant, Python and integration versions, the operating system, language and time zone, the panel's address as you entered it (normally a local one, such as `192.168.1.10`), the integration's settings, the number of zones and partitions and whether the partitions have separate PINs, the panel model, firmware and module version, whether the panel answers on its native TCP port (checked without a PIN) and if not, why, and with native TCP how often the connection had short gaps and what caused them. Turn it off anytime with **Send anonymous usage statistics** in the settings.
 
 ## Development & testing
 

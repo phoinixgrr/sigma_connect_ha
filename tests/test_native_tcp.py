@@ -1,5 +1,6 @@
 """Native TCP (port 5052): protocol parsing, the client, and the drop-in behaviour."""
 import socket
+import time
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
@@ -470,19 +471,152 @@ async def test_two_pin_entities_are_identical_with_tcp(sim_panel_factory, sim_tc
     assert with_tcp.snapshot() == web_only.snapshot()
 
 
-async def test_two_pin_polls_both_partitions_over_tcp(sim_panel_factory, sim_tcp_factory):
+async def test_two_pin_stays_with_one_pin_between_switches(sim_panel_factory, sim_tcp_factory, monkeypatch):
     panel, tcp, sim = await _two_pin(sim_panel_factory, sim_tcp_factory)
+    clock = _hold_clock(monkeypatch)
+    await _on_partition(sim, clock, "1")
     panel.clear_log()
     logins = tcp.logins
+    panel.partitions["1"].zones[0].open = True
     panel.partitions["2"].zones[0].open = True  # zone 5, Garage
 
+    for _ in range(5):
+        await sim.refresh()
+    zone = panel.partitions["1"].zones[0]
+    assert sim.entity(f"Sigma Zone {zone.zone} - {zone.description} Status").native_value == "Open"
+    assert sim.entity("Sigma Partition 2 Zone 5 - Garage Status").native_value == "Closed"
+    assert tcp.logins == logins  # the session stays with one PIN
+
+    clock.now += coordinator_module.TCP_PARTITION_HOLD
     await sim.refresh()
-    await sim.refresh()
-    assert _web_reads(panel) == []
     assert sim.entity("Sigma Partition 2 Zone 5 - Garage Status").native_value == "Open"
-    # Each poll starts with the PIN already logged in, so it switches once.
+    assert tcp.logins == logins + 1  # one switch, and it stays with that PIN now
+    await sim.refresh()
+    assert tcp.logins == logins + 1
+    assert _web_reads(panel) == []
+
+
+class _Clock:
+    """The time module with a monotonic clock the test moves, and no waiting."""
+
+    def __init__(self):
+        self.now = time.monotonic()
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, _seconds):
+        pass
+
+
+def _hold_clock(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(coordinator_module, "time", clock)
+    return clock
+
+
+async def _on_partition(sim, clock, partition):
+    """Poll until the session has just switched to ``partition``."""
+    for _ in range(3):
+        clock.now += coordinator_module.TCP_PARTITION_HOLD
+        await sim.refresh()
+        if sim.coordinator._tcp_partition == partition:
+            return
+    raise AssertionError("never switched")
+
+
+@pytest.mark.parametrize("current, other", [("1", "2"), ("2", "1")])
+async def test_two_pin_state_change_is_read_at_once_with_its_own_pin(
+        sim_panel_factory, sim_tcp_factory, monkeypatch, current, other):
+    panel, tcp, sim = await _two_pin(sim_panel_factory, sim_tcp_factory)
+    clock = _hold_clock(monkeypatch)
+    await _on_partition(sim, clock, current)
+    logins = tcp.logins
+    alarm = sim.alarm_panels[int(other) - 1]
+
+    panel.partitions[other].state = ARMED  # at the keypad
+    panel.partitions[other].zones[0].bypassed = True
+    await sim.refresh()
+    assert alarm.alarm_state.value == "armed_away"
+    assert sim.alarm_panels[int(current) - 1].alarm_state.value == "disarmed"
+    data = sim.coordinator.data if other == "1" else sim.coordinator.data["partition_2"]
+    assert data["zones_bypassed"] is True  # its zones were read again too
+    assert tcp.logins == logins + 1
+
+    tcp.triggered.add(current)  # an alarm on the partition the session has just left
+    await sim.refresh()
+    assert sim.alarm_panels[int(current) - 1].alarm_state.value == "triggered"
+    assert alarm.alarm_state.value == "armed_away"
     assert tcp.logins == logins + 2
-    assert "code=****" in tcp.received
+    await sim.refresh()
+    assert tcp.logins == logins + 2  # settled: no more switching
+    assert sim.coordinator._tcp_shared_state
+
+
+async def test_two_pin_panel_that_hides_the_other_state_is_read_on_every_poll(
+        sim_panel_factory, sim_tcp_factory, monkeypatch, caplog):
+    caplog.set_level("INFO")
+    panel, tcp, sim = await _two_pin(sim_panel_factory, sim_tcp_factory)
+    clock = _hold_clock(monkeypatch)
+    tcp.hide_other_states = True
+    second = sim.alarm_panels[1]
+    await _on_partition(sim, clock, "1")
+    panel.partitions["2"].state = ARMED
+    await sim.refresh()
+    assert second.alarm_state.value == "disarmed"  # not visible from partition 1's session
+
+    clock.now += coordinator_module.TCP_PARTITION_HOLD
+    for _ in range(8):  # once read with its own PIN, the state never goes back
+        await sim.refresh()
+        assert second.alarm_state.value == "armed_away"
+        assert sim.alarm.alarm_state.value == "disarmed"
+        clock.now += 1
+    clock.now += coordinator_module.TCP_PARTITION_HOLD
+    for _ in range(3):
+        await sim.refresh()
+        clock.now += coordinator_module.TCP_PARTITION_HOLD
+    assert not sim.coordinator._tcp_shared_state
+    assert caplog.text.count("reading both on every poll") == 1
+
+    logins = tcp.logins
+    panel.partitions["2"].state = DISARMED
+    panel.partitions["1"].state = PERIMETER
+    await sim.refresh()
+    assert second.alarm_state.value == "disarmed"
+    assert sim.alarm.alarm_state.value == "armed_home"
+    await sim.refresh()
+    assert tcp.logins == logins + 2
+
+
+async def test_two_pin_command_result_stays_after_the_next_polls(
+        sim_panel_factory, sim_tcp_factory, monkeypatch):
+    panel, tcp, sim = await _two_pin(sim_panel_factory, sim_tcp_factory)
+    clock = _hold_clock(monkeypatch)
+    await _on_partition(sim, clock, "1")
+    second = sim.alarm_panels[1]
+    for command, state in ((second.async_alarm_arm_away, "armed_away"),
+                           (second.async_alarm_disarm, "disarmed")):
+        await command()
+        await sim.settle()
+        for _ in range(3):
+            assert second.alarm_state.value == state
+            assert sim.alarm.alarm_state.value == "disarmed"
+            await sim.refresh()
+    assert tcp.commands == ["arm=2", "disarm=2"]
+
+
+async def test_one_pin_for_both_partitions_reads_both_on_every_poll(
+        sim_panel_factory, sim_tcp_factory, monkeypatch):
+    panel = sim_panel_factory(mode="classic", partitions=2)
+    tcp = sim_tcp_factory(panel)
+    sim = await start_integration(panel, tcp=tcp)
+    _hold_clock(monkeypatch)
+    await sim.refresh()
+    logins = tcp.logins
+    panel.partitions["2"].zones[0].open = True
+    await sim.refresh()
+    assert sim.coordinator.data["partition_2"]["zones"][0]["status"] == "Open"
+    assert tcp.logins == logins
 
 
 async def test_two_pin_tcp_keeps_the_configured_interval(sim_panel_factory, sim_tcp_factory):

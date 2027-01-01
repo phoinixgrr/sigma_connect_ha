@@ -38,6 +38,7 @@ from .const import (
     TCP_WEB_REFRESH,
     TCP_WEB_RETRY,
     TCP_ACTION_TIMEOUT,
+    TCP_PARTITION_HOLD,
 )
 from . import sigma_client
 from .partition_client import ActionNotAllowedError, PartitionClient
@@ -206,6 +207,8 @@ class SigmaCoordinator(DataUpdateCoordinator):
             )
             self.partition_ids = ("1", "2")
         self.client._config.update(entry.options)
+        self.client._config["partitions"] = len(self.partition_ids)
+        self.client._config["partition_pins"] = 2 if second_pin and second_pin != pin else 1
 
         # Native TCP, when chosen under Configure. The web interface still provides zone
         # names at start-up, and battery voltage and mains power.
@@ -225,6 +228,9 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self._tcp_logged = False
         self._tcp_partition = None       # the partition whose PIN the TCP session uses
         self._last_tcp_status = None
+        self._tcp_seen = {}              # partition -> (its own last status, monotonic time)
+        self._tcp_hidden = {"1": 0, "2": 0}  # times in a row the other session had its state wrong
+        self._tcp_shared_state = True    # a session also shows the other partition's state
         self._stopped = False
         self.last_error = None           # why the last poll failed, for the connection sensor
         self.response_ms = None          # how long the last panel read took
@@ -535,6 +541,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         ]}
         self._tcp_pins["2"] = self._tcp_pins["1"]
         self.partition_ids = ("1", "2")
+        self.client._config["partitions"] = 2
         _LOGGER.info("Sigma native TCP: the PIN also reaches partition 2 (%d zones)", len(second.zones))
         data = dict(data)
         data["zones_available"] = True
@@ -547,6 +554,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
         self.tcp.drop = None  # the session works (again)
         self.response_ms = round((time.monotonic() - started) * 1000)
         self._last_tcp_status = status
+        self._tcp_seen[partition] = (status, time.monotonic())
         return status
 
     def _tcp_session(self, partition="1"):
@@ -579,19 +587,59 @@ class SigmaCoordinator(DataUpdateCoordinator):
         return self._tcp_data(status)
 
     def _fetch_tcp_partitions(self):
-        """Both partitions over TCP, one PIN each: start with the PIN already logged in."""
+        """Both partitions over TCP, starting with the one already selected.
+
+        With a PIN each, reading the other partition means a new login. So the session stays
+        with one PIN for TCP_PARTITION_HOLD seconds, and the other partition keeps its last
+        reading, unless its state changes: every status shows the state of all partitions.
+        """
         if time.monotonic() - self._web_at >= TCP_WEB_REFRESH:
             self._web_read_between_tcp()
         first = self._tcp_partition or "1"
         results = {}
         for partition in (first, "2" if first == "1" else "1"):
+            if partition != first and self._keep_partition(first, partition):
+                results[partition] = self._tcp_data(self._tcp_seen[partition][0], partition)
+                continue
             results[partition] = self._tcp_data(self._tcp_status(partition), partition)
             if partition == "1":
                 self._note_change(self._last_tcp_status)
                 self._maybe_read_history()  # while logged in with partition 1's PIN
+            if partition != first:
+                self._check_shared_state(first, partition)
         data = dict(results["1"])
         data["partition_2"] = results["2"]
         return data
+
+    def _keep_partition(self, current, other):
+        """Does the last reading of ``other`` still do, without logging in with its PIN?"""
+        if self._tcp_pins[current] == self._tcp_pins[other]:
+            return False  # one PIN for both: no login needed, read it every time
+        if not self._tcp_shared_state or other not in self._tcp_seen:
+            return False
+        status, read_at = self._tcp_seen[other]
+        if time.monotonic() - read_at >= TCP_PARTITION_HOLD:
+            return False
+        # Only a sign to look: a new state is read with the partition's own PIN before it's shown.
+        number = int(other)
+        return self._tcp_seen[current][0].part_bytes[number - 1:number] == (status.part_byte(number),)
+
+    def _check_shared_state(self, current, other):
+        """After reading both: did the session of ``current`` show the state of ``other``?
+
+        Once can be a change between the two reads. Twice in a row, this panel doesn't show
+        it, so go back to reading both partitions on every poll.
+        """
+        number = int(other)
+        shown = self._tcp_seen[current][0].part_bytes[number - 1:number]
+        if shown == (self._tcp_seen[other][0].part_byte(number),):
+            self._tcp_hidden[other] = 0
+            return
+        self._tcp_hidden[other] += 1
+        if self._tcp_hidden[other] >= 2 and self._tcp_shared_state:
+            self._tcp_shared_state = False
+            _LOGGER.info("Sigma native TCP: the PIN of partition %s does not show the state of "
+                         "partition %s; reading both on every poll", current, other)
 
     def _history_soon(self):
         """Read the history at each HISTORY_FOLLOW_UPS delay from now."""
@@ -913,6 +961,7 @@ class SigmaCoordinator(DataUpdateCoordinator):
             status = self._tcp_status(partition)
 
     def _publish(self, status, partition="1"):
+        self._tcp_seen[partition] = (status, time.monotonic())
         data = self._tcp_data(status, partition)
         if len(self.partition_ids) == 2:
             self.hass.loop.call_soon_threadsafe(self.async_set_partition_data, partition, data)

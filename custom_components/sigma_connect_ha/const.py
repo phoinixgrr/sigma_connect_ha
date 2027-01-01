@@ -37,6 +37,9 @@ DEFAULT_TCP_UPDATE_INTERVAL = 0.5   # seconds between polls over native TCP
 # Zone names, battery and mains power: start-up, then every 5 minutes. Each web read closes
 # the TCP session, and on some panels the TCP login after it fails (a gap), so not more often.
 TCP_WEB_REFRESH = 300.0
+# With a PIN per partition, how long the TCP session stays with one PIN. Each switch is a new
+# login, and some panels now and then don't answer one.
+TCP_PARTITION_HOLD = 10.0
 TCP_WEB_RETRY = 60.0                # after a failed web read
 TCP_STATS_RULES = 2                 # raise when gaps are counted or handled differently: they start over
 TCP_ACTION_TIMEOUT = 15.0           # how long to wait for the panel to confirm a command

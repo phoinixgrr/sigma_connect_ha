@@ -40,6 +40,7 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict:
             "tcp_gap_seconds_since_start": round(coordinator.tcp_gap_seconds, 1),
             "tcp_longest_gap_s": round(coordinator.tcp_longest_gap, 1),
             "tcp_stats": coordinator.tcp_stats,
+            "tcp_shared_state": coordinator._tcp_shared_state,
             "tcp_state_bytes": {f"0x{value:02x}": state
                                 for value, state in sorted(coordinator._tcp_states.items())}
             if tcp is not None else None,

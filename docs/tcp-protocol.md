@@ -238,7 +238,10 @@ page, for example `AEOLUS  v12.0` and `Ixion Ver: 1.3.9`.
 - Arm, stay and disarm use `arm=1`, `home=1` and `disarm=1`. Each command is sent at most once; the integration
   then reads the state for up to 15 seconds. If the connection drops after sending, it does not send again. An
   `ERROR:` reply, such as open zones, and a command while TCP is down, are shown as errors in Home Assistant.
-- With a second partition PIN, each poll reads both partitions, starting with the PIN already logged in and then
-  logging in with the other one (one PIN switch per poll, with a one-second pause). Commands are sent on a
-  session with that partition's PIN. Not yet tested on a two-partition panel.
+- With a second partition PIN, reading the other partition takes a new login with its PIN. The session stays with
+  one PIN for 10 seconds, then switches to the other, with a one-second pause. In between, `PART` shows when the
+  other partition's state changes, and the integration then switches at once and reads it with its own PIN. If a
+  panel doesn't show the other partition's state, it reads both on every poll. Commands are sent on a session with
+  that partition's PIN. Until 1.6.3 every poll switched PIN, and on some panels a login now and then got no answer.
+  Not yet tested on a panel with a PIN per partition.
 - The alarm entity shows the connection in its `transport` attribute (and `firmware` over TCP).

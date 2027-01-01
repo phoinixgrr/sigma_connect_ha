@@ -395,6 +395,33 @@ async def test_stats_counted_in_another_way_start_over(web_refresh, rules, gaps)
         assert sent is None  # a day from now
 
 
+@pytest.mark.parametrize("pins, hold, gaps", [(1, None, 40), (2, None, 0), (2, 10.0, 40)])
+async def test_two_pin_stats_start_over_once(pins, hold, gaps):
+    import custom_components.sigma_connect_ha as integration
+
+    stored = {"since": "2026-12-01T00:00:00+00:00", "gaps": 40, "web_refresh": 300.0, "rules": 2}
+    if hold is not None:
+        stored["partition_hold"] = hold
+    store = MagicMock(async_load=AsyncMock(return_value=stored), async_save=AsyncMock())
+    coordinator = MagicMock()
+    coordinator.client._config = {"partition_pins": pins}
+    with patch.object(integration, "Store", return_value=store):
+        await integration._async_load_tcp_stats(MagicMock(), MagicMock(entry_id="abc"), coordinator)
+    assert coordinator.tcp_stats.get("gaps", 0) == gaps
+
+
+@pytest.mark.parametrize("mode, partitions, second_pin, expected", [
+    ("classic", 1, "", (1, 1)), ("pin_scoped", 2, "5678", (2, 2)), ("classic", 2, "", (2, 1))])
+async def test_the_report_counts_partitions_and_pins(
+        sim_panel_factory, sim_tcp_factory, mode, partitions, second_pin, expected):
+    panel = sim_panel_factory(mode=mode, partitions=partitions)
+    sim = await start_integration(panel, tcp=sim_tcp_factory(panel), options={"partition_2_pin": second_pin})
+    sim.coordinator.client.send_report()
+    report = panel.analytics[-1]
+    assert (report["partitions"], report["partition_pins"]) == expected
+    assert "1234" not in str(report.values()) and "5678" not in str(report.values())
+
+
 async def test_a_failed_history_read_is_what_started_the_gap(
         sim_panel, sim_tcp_factory, no_backoff, monkeypatch):
     from custom_components.sigma_connect_ha import coordinator as coordinator_module

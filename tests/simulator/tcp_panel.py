@@ -47,6 +47,7 @@ class FakeTcpPanel:
         self.history: dict[str, list[str]] = {"events": [], "actions": []}  # records, newest first
         self.history_page = 2  # records per page
         self.no_history = False  # answer history commands with an error, like unknown firmware
+        self.hide_other_states = False  # a session shows 00 for the partitions it isn't on
         self.deny_logins: str | None = None  # answer every login "ERROR: <text>" (another app connected)
 
         self._active: socket.socket | None = None
@@ -98,6 +99,8 @@ class FakeTcpPanel:
         part_bytes = ["00"] * 4
         for number, p in self.panel.partitions.items():
             value = self.state_bytes[p.state] | (0x20 if number in self.triggered else 0)
+            if self.hide_other_states and number != partition:
+                value = 0
             part_bytes[int(number) - 1] = f"{value:02X}"
         zones = [(int(z.zone), z) for z in part.zones]
         lines = [

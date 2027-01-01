@@ -12,7 +12,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, TCP_STATS_RULES, TCP_WEB_REFRESH
+from .const import DOMAIN, TCP_PARTITION_HOLD, TCP_STATS_RULES, TCP_WEB_REFRESH
 from .coordinator import SigmaCoordinator
 from .helpers import stale_unique_ids
 
@@ -83,9 +83,12 @@ async def _async_load_tcp_stats(hass: HomeAssistant, entry: ConfigEntry, coordin
     store = Store(hass, STATS_VERSION, f"{DOMAIN}.{entry.entry_id}.tcp_stats")
     stats = await store.async_load() or {}
     rules = {"web_refresh": TCP_WEB_REFRESH, "rules": TCP_STATS_RULES}
+    if coordinator.client._config.get("partition_pins") == 2:
+        rules["partition_hold"] = TCP_PARTITION_HOLD  # before 1.6.4: a login on every poll
     if any(stats.get(key) != value for key, value in rules.items()):
         # Counted with another web read interval (before 1.6.1), or other reconnect waits and
-        # gap lengths (before 1.6.3): start over, so the figures show what the change did.
+        # gap lengths (before 1.6.3), or more logins with two PINs: start over, so the figures
+        # show what the change did.
         stats = dict(rules)
     now = dt_util.utcnow()
     since = dt_util.parse_datetime(stats.get("since") or "") or now
