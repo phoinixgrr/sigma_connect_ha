@@ -416,7 +416,8 @@ async def test_the_report_counts_partitions_and_pins(
         sim_panel_factory, sim_tcp_factory, mode, partitions, second_pin, expected):
     panel = sim_panel_factory(mode=mode, partitions=partitions)
     sim = await start_integration(panel, tcp=sim_tcp_factory(panel), options={"partition_2_pin": second_pin})
-    sim.coordinator.client.send_report()
+    await sim.hass.async_add_executor_job(sim.coordinator.client.send_report)
+    assert len(panel.analytics) == 2  # at start-up, before partition 2 is looked for, and now
     report = panel.analytics[-1]
     assert (report["partitions"], report["partition_pins"]) == expected
     assert "1234" not in str(report.values()) and "5678" not in str(report.values())
